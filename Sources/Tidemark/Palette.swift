@@ -1,0 +1,56 @@
+import AppKit
+import TidemarkCore
+
+/// 菜单栏和下拉菜单用的颜色。低调配色随系统深浅色切换：
+/// 深色（黑色菜单栏）上用暗灰和压低饱和度、亮度的红绿，亮度和灰色相近，彩色的那只不会比别的更跳；
+/// 浅色菜单栏上用中灰和偏深的红绿。
+struct Palette {
+    let name: NSColor
+    let neutral: NSColor
+    let red: NSColor
+    let green: NSColor
+    let stale: NSColor
+    /// 隐藏行情时图标的颜色；nil 表示用系统默认的菜单栏颜色。
+    let iconTint: NSColor?
+
+    func color(for tint: TickerFormat.Tint?) -> NSColor {
+        switch tint {
+        case .red: return red
+        case .green: return green
+        case nil: return neutral
+        }
+    }
+
+    static func of(_ style: ColorStyle) -> Palette {
+        style.isSubtle ? subtle : standard
+    }
+
+    static let standard = Palette(
+        name: .labelColor,
+        neutral: .labelColor,
+        red: .systemRed,
+        green: .systemGreen,
+        stale: .secondaryLabelColor,
+        iconTint: nil)
+
+    static let subtle = Palette(
+        name: dynamic(dark: 0x646464, light: 0x8A8A8A),
+        neutral: dynamic(dark: 0x7C7C7C, light: 0x6E6E6E),
+        red: dynamic(dark: 0xA6716B, light: 0xA0574F),
+        green: dynamic(dark: 0x678B71, light: 0x4D7558),
+        stale: dynamic(dark: 0x484848, light: 0xB4B4B4),
+        iconTint: dynamic(dark: 0x6A6A6A, light: 0x8A8A8A))
+
+    private static func dynamic(dark: Int, light: Int) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark) : rgb(light)
+        }
+    }
+
+    private static func rgb(_ hex: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: 1)
+    }
+}

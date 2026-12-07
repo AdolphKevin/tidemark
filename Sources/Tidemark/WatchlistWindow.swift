@@ -1,0 +1,504 @@
+import AppKit
+import TidemarkCore
+import SwiftUI
+
+/// 提醒相关的设置：异动提醒开关和规则、提醒时是否出声。
+struct AlertPreferences: Equatable {
+    var rapidEnabled: Bool
+    var rapid: RapidMoveRule
+    var sound: Bool
+
+    static let standard = AlertPreferences(rapidEnabled: true, rapid: .defaultRule, sound: false)
+}
+
+/// 自选管理窗口读写提醒设置、发测试提醒的入口，由 StatusController 提供。
+struct AlertSettingsAccess {
+    let load: () -> AlertPreferences
+    let save: (AlertPreferences) -> Void
+    let notificationsDenied: () -> Bool
+    let sendTest: () -> Void
+}
+
+/// 「自选管理」窗口的数据：上面搜索添加，中间是自选列表，拖动排序、设到价提醒、勾选是否显示在菜单栏、删除；
+/// 下面是提醒设置。自选列表和设置都存在 Settings 里，这里通过闭包读写，保存后菜单栏立即刷新。
+@MainActor
+final class WatchlistModel: ObservableObject {
+    @Published var query = "" {
+        didSet { if query != oldValue { scheduleSearch() } }
+    }
+    @Published private(set) var results: [SearchResult] = []
+    @Published private(set) var message: String?
+    @Published private(set) var items: [Security] = []
+    @Published private(set) var alertPrefs: AlertPreferences
+    @Published private(set) var notificationsDenied = false
+
+    private let service: QuoteService
+    private let load: () -> [Security]
+    private let quote: (String) -> Quote?
+    private let save: (_ list: [Security], _ refetch: Bool) -> Void
+    private let alerts: AlertSettingsAccess
+    private var task: Task<Void, Never>?
+
+    init(service: QuoteService,
+         load: @escaping () -> [Security],
+         quote: @escaping (String) -> Quote?,
+         save: @escaping (_ list: [Security], _ refetch: Bool) -> Void,
+         alerts: AlertSettingsAccess) {
+        self.service = service
+        self.load = load
+        self.quote = quote
+        self.save = save
+        self.alerts = alerts
+        self.items = load()
+        self.alertPrefs = alerts.load()
+        self.notificationsDenied = alerts.notificationsDenied()
+    }
+
+    // MARK: 提醒设置
+
+    func reloadAlerts() {
+        alertPrefs = alerts.load()
+        notificationsDenied = alerts.notificationsDenied()
+    }
+
+    func setRapidEnabled(_ enabled: Bool) {
+        updateAlerts { $0.rapidEnabled = enabled }
+    }
+
+    /// 输入框里改了分钟数或幅度；超出范围的收进范围再保存。
+    func setRapid(minutes: Int? = nil, percent: Double? = nil) {
+        updateAlerts {
+            $0.rapid = RapidMoveRule.clamped(minutes: minutes ?? $0.rapid.minutes, percent: percent ?? $0.rapid.percent)
+        }
+    }
+
+    func setSound(_ sound: Bool) {
+        updateAlerts { $0.sound = sound }
+    }
+
+    func sendTestAlert() {
+        alerts.sendTest()
+    }
+
+    private func updateAlerts(_ change: (inout AlertPreferences) -> Void) {
+        var prefs = alertPrefs
+        change(&prefs)
+        guard prefs != alertPrefs else { return }
+        alertPrefs = prefs
+        alerts.save(prefs)
+    }
+
+    // MARK: 自选
+
+    /// 最近一次取到的现价；停牌、未取到时为 nil。
+    func currentPrice(_ symbol: String) -> Double? {
+        guard let quote = quote(symbol), quote.hasPrice else { return nil }
+        return Double(quote.price)
+    }
+
+    func setAlerts(_ symbol: String, rise: Double?, fall: Double?) {
+        guard let index = items.firstIndex(where: { $0.symbol == symbol }) else { return }
+        items[index].alertRise = rise
+        items[index].alertFall = fall
+        save(items, false)
+    }
+
+    /// 自选在别处（下拉菜单、到价提醒触发后自动清除）被改过后，重新读一遍。
+    func reload() {
+        items = load()
+        reloadAlerts()
+    }
+
+    func isAdded(_ result: SearchResult) -> Bool {
+        items.contains { $0.symbol == result.symbol }
+    }
+
+    func add(_ result: SearchResult) {
+        guard !isAdded(result) else { return }
+        items = items.adding(result)
+        save(items, true)
+    }
+
+    func addFirstAvailable() {
+        if let first = results.first(where: { !isAdded($0) }) { add(first) }
+    }
+
+    func move(from source: IndexSet, to destination: Int) {
+        items.move(fromOffsets: source, toOffset: destination)
+        save(items, false)
+    }
+
+    func setShownInMenuBar(_ symbol: String, _ shown: Bool) {
+        guard let index = items.firstIndex(where: { $0.symbol == symbol }) else { return }
+        items[index].showInMenuBar = shown
+        save(items, false)
+    }
+
+    func remove(_ symbol: String) {
+        items.removeAll { $0.symbol == symbol }
+        save(items, false)
+    }
+
+    func resetSearch() {
+        task?.cancel()
+        query = ""
+        results = []
+        message = nil
+    }
+
+    private func scheduleSearch() {
+        task?.cancel()
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            results = []
+            message = nil
+            return
+        }
+        task = Task { [weak self, service] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            let outcome: Result<[SearchResult], Error>
+            do {
+                outcome = .success(try await service.search(text))
+            } catch {
+                outcome = .failure(error)
+            }
+            guard !Task.isCancelled, let self else { return }
+            switch outcome {
+            case .success(let found):
+                self.results = found
+                self.message = found.isEmpty ? "没有找到沪深京市场的股票、指数或基金" : nil
+            case .failure(let error):
+                self.results = []
+                self.message = "搜索失败：" + error.localizedDescription
+            }
+        }
+    }
+}
+
+struct WatchlistView: View {
+    @ObservedObject var model: WatchlistModel
+    @FocusState private var searchFocused: Bool
+    @State private var editingAlert: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("添加：输入代码、名称或拼音首字母，如 600519、茅台、gzmt", text: $model.query)
+                .textFieldStyle(.roundedBorder)
+                .focused($searchFocused)
+                .onSubmit { model.addFirstAvailable() }
+
+            if !model.query.isEmpty {
+                searchResults
+            }
+
+            HStack(alignment: .firstTextBaseline) {
+                Text("我的自选").font(.headline)
+                Spacer()
+                Text("拖动调整顺序；勾选「菜单栏」的按这个顺序显示在菜单栏")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if model.items.isEmpty {
+                Text("还没有自选，在上面搜索添加。")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(model.items, id: \.symbol) { item in
+                        row(item)
+                    }
+                    .onMove { model.move(from: $0, to: $1) }
+                }
+                .listStyle(.inset)
+            }
+
+            AlertSettingsSection(model: model)
+        }
+        .padding(14)
+        .frame(width: 520, height: 680)
+        .onAppear { searchFocused = true }
+    }
+
+    private var searchResults: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let message = model.message {
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            List(model.results, id: \.symbol) { result in
+                HStack(spacing: 8) {
+                    Text(result.name)
+                    Text(result.symbol.uppercased())
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text(result.kind)
+                        .font(.caption)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: Capsule())
+                    Spacer()
+                    if model.isAdded(result) {
+                        Text("已添加").foregroundStyle(.secondary)
+                    } else {
+                        Button("添加") { model.add(result) }
+                    }
+                }
+            }
+            .listStyle(.inset)
+            .frame(height: 150)
+            Text("回车添加第一条结果。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func row(_ item: Security) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.tertiary)
+                .help("拖动调整顺序")
+            Text(item.name)
+            Text(item.symbol.uppercased())
+                .font(.system(.callout, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let summary = alertSummary(item) {
+                Text(summary)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                editingAlert = item.symbol
+            } label: {
+                Image(systemName: item.hasPriceAlert ? "bell.fill" : "bell")
+            }
+            .buttonStyle(.borderless)
+            .help("到价提醒：涨到或跌到多少时提醒")
+            .popover(isPresented: Binding(
+                get: { editingAlert == item.symbol },
+                set: { if !$0 { editingAlert = nil } })) {
+                AlertEditor(item: item, currentPrice: model.currentPrice(item.symbol)) { rise, fall in
+                    model.setAlerts(item.symbol, rise: rise, fall: fall)
+                } onClose: {
+                    editingAlert = nil
+                }
+            }
+            Toggle("菜单栏", isOn: Binding(
+                get: { item.showInMenuBar },
+                set: { model.setShownInMenuBar(item.symbol, $0) }))
+                .toggleStyle(.checkbox)
+            Button {
+                model.remove(item.symbol)
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .help("从自选中删除")
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private func alertSummary(_ item: Security) -> String? {
+    var parts: [String] = []
+    if let rise = item.alertRise { parts.append("↑" + TickerFormat.price(rise)) }
+    if let fall = item.alertFall { parts.append("↓" + TickerFormat.price(fall)) }
+    return parts.isEmpty ? nil : parts.joined(separator: " ")
+}
+
+/// 窗口底部的提醒设置：异动提醒（几分钟内涨跌超过多少，自己填）、提醒时出声、发测试提醒。
+struct AlertSettingsSection: View {
+    @ObservedObject var model: WatchlistModel
+    @State private var minutesText = ""
+    @State private var percentText = ""
+    @FocusState private var focus: Field?
+
+    private enum Field { case minutes, percent }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("提醒").font(.headline)
+            HStack(spacing: 6) {
+                Toggle("异动提醒：", isOn: Binding(
+                    get: { model.alertPrefs.rapidEnabled },
+                    set: { model.setRapidEnabled($0) }))
+                    .toggleStyle(.checkbox)
+                TextField("5", text: $minutesText)
+                    .frame(width: 44)
+                    .multilineTextAlignment(.trailing)
+                    .focused($focus, equals: .minutes)
+                    .onSubmit(commitFields)
+                    .disabled(!model.alertPrefs.rapidEnabled)
+                Text("分钟内涨跌超过")
+                TextField("2", text: $percentText)
+                    .frame(width: 52)
+                    .multilineTextAlignment(.trailing)
+                    .focused($focus, equals: .percent)
+                    .onSubmit(commitFields)
+                    .disabled(!model.alertPrefs.rapidEnabled)
+                Text("%")
+                Spacer()
+            }
+            .textFieldStyle(.roundedBorder)
+            HStack {
+                Toggle("提醒时播放声音", isOn: Binding(
+                    get: { model.alertPrefs.sound },
+                    set: { model.setSound($0) }))
+                    .toggleStyle(.checkbox)
+                Spacer()
+                if model.notificationsDenied {
+                    Button("通知权限已关闭，去系统设置开启") { Notifier.openNotificationSettings() }
+                } else {
+                    Button("发送测试提醒") { model.sendTestAlert() }
+                }
+            }
+            Text("分钟可填 1–30，幅度可填 0.1–20。按行情时间算：现价比这几分钟内的最低价涨了、或比最高价跌了这么多就提醒，"
+                 + "同一只票同一方向 \(Int(AlertMonitor.rapidCooldown / 60)) 分钟内只提醒一次。到价提醒点每只票右边的铃铛设置。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .onAppear(perform: showSavedValues)
+        .onDisappear(perform: commitFields)
+        .onChange(of: focus) { _ in commitFields() }
+        .onChange(of: minutesText) { text in
+            if let minutes = RapidMoveRule.parseMinutes(text) { model.setRapid(minutes: minutes) }
+        }
+        .onChange(of: percentText) { text in
+            if let percent = RapidMoveRule.parsePercent(text) { model.setRapid(percent: percent) }
+        }
+        .onChange(of: model.alertPrefs.rapid) { _ in
+            if focus == nil { showSavedValues() }
+        }
+    }
+
+    /// 输入框改成实际保存的值：超出范围的显示收进范围后的数，填错的恢复成原来的数。
+    private func commitFields() {
+        showSavedValues()
+    }
+
+    private func showSavedValues() {
+        minutesText = String(model.alertPrefs.rapid.minutes)
+        percentText = model.alertPrefs.rapid.percentText
+    }
+}
+
+/// 设置一只票的到价提醒：涨到多少、跌到多少时提醒，可以只填一个。
+struct AlertEditor: View {
+    let item: Security
+    let currentPrice: Double?
+    let onSave: (_ rise: Double?, _ fall: Double?) -> Void
+    let onClose: () -> Void
+
+    @State private var rise: String
+    @State private var fall: String
+    @State private var problem: String?
+
+    init(item: Security, currentPrice: Double?,
+         onSave: @escaping (_ rise: Double?, _ fall: Double?) -> Void,
+         onClose: @escaping () -> Void) {
+        self.item = item
+        self.currentPrice = currentPrice
+        self.onSave = onSave
+        self.onClose = onClose
+        _rise = State(initialValue: item.alertRise.map(TickerFormat.price) ?? "")
+        _fall = State(initialValue: item.alertFall.map(TickerFormat.price) ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(item.name).font(.headline)
+                Spacer()
+                Text(currentPrice.map { "现价 " + TickerFormat.price($0) } ?? "暂无现价")
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("涨到")
+                TextField("不提醒", text: $rise).frame(width: 100)
+                Text("时提醒")
+            }
+            HStack {
+                Text("跌到")
+                TextField("不提醒", text: $fall).frame(width: 100)
+                Text("时提醒")
+            }
+            if let problem {
+                Text(problem)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+            Text("每条提醒触发一次后自动关闭。留空表示不提醒。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("清除提醒") {
+                    onSave(nil, nil)
+                    onClose()
+                }
+                .disabled(!item.hasPriceAlert)
+                Spacer()
+                Button("取消", action: onClose)
+                    .keyboardShortcut(.cancelAction)
+                Button("保存", action: save)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    private func save() {
+        let riseText = rise.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallText = fall.trimmingCharacters(in: .whitespacesAndNewlines)
+        let riseValue = TickerFormat.parsePrice(riseText)
+        let fallValue = TickerFormat.parsePrice(fallText)
+        if !riseText.isEmpty && riseValue == nil {
+            problem = "「涨到」请填大于 0 的数字"
+            return
+        }
+        if !fallText.isEmpty && fallValue == nil {
+            problem = "「跌到」请填大于 0 的数字"
+            return
+        }
+        if let message = PriceAlertCheck.problem(rise: riseValue, fall: fallValue, current: currentPrice) {
+            problem = message
+            return
+        }
+        onSave(riseValue, fallValue)
+        onClose()
+    }
+}
+
+@MainActor
+final class WatchlistWindowController: NSWindowController {
+    let model: WatchlistModel
+
+    init(model: WatchlistModel) {
+        self.model = model
+        let window = NSWindow(contentViewController: NSHostingController(rootView: WatchlistView(model: model)))
+        window.title = "自选管理"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 520, height: 680))
+        super.init(window: window)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func present() {
+        model.resetSearch()
+        model.reload()
+        if window?.isVisible != true { window?.center() }
+        NSApp.activate(ignoringOtherApps: true)
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+}

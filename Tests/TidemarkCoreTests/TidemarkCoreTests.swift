@@ -1,0 +1,253 @@
+import Foundation
+import Testing
+@testable import TidemarkCore
+
+// 样本是 2026-12-07 收盘后从 qt.gtimg.cn 和 smartbox.gtimg.cn 取到的原始返回。
+let quoteSample = #"""
+v_sh510300="1~沪深300ETF华泰柏瑞~510300~4.063~4.080~4.063~23873435~16311267~7562168~4.062~8954~4.061~13323~4.060~8779~4.059~2351~4.058~1079~4.063~1159~4.064~5959~4.065~3646~4.066~3205~4.067~930~~20261207161439~-0.017~-0.42~4.084~4.045~4.063/23873435/9715514941~23873435~971551~4.12~~~4.084~4.045~0.96~2353.87~2353.87~0.00~4.488~3.672~1.14~19587~4.070~~~~~~971551.4941~252.4748~6214~   A~ETF~-12.25~-2.87~~~~5.095~3.952~0.99~-1.62~-11.98~57934387700~57934387700~39.66~-13.13~57934387700~-0.17~4.0699~-11.19~0.02~4.0814~CNY~0~___D__F__N~4.072~-6362~";
+v_sz300017="51~网宿科技~300017~17.27~16.81~16.91~1388360~716530~671829~17.27~2046~17.26~548~17.25~434~17.24~74~17.23~86~17.28~3019~17.29~213~17.30~1143~17.31~345~17.32~756~~20261207161451~0.46~2.74~17.93~16.88~17.27/1388360/2423058165~1388360~242306~5.87~56.66~~17.93~16.88~6.25~408.69~431.00~4.19~20.17~13.45~0.81~-2288~17.45~56.00~53.91~~~2.45~242305.8165~89.4586~518~ A A~GP-A-CYB~74.09~7.74~1.91~7.40~6.23~23.77~9.33~21.62~7.74~10.35~2366469603~2495684777~-26.41~-0.86~2366469603~~~73.92~-0.17~~CNY~0~~17.33~-596~";
+"""#
+
+let searchSample = #"""
+v_hint="sh~688981~中芯国际~zxgj~GP-A-KCB^hk~00981~中芯国际~zxgj~GP^hk~13132~中芯法巴七三购A~zxfbqsga~QZ"
+"""#
+
+func beijing(_ text: String) -> Date {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+    f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    return f.date(from: text)!
+}
+
+@Suite struct QuoteRequests {
+    /// 一次请求的代码太多，接口会直接断开（实测 800 只就失败），所以每 100 只拆成一个请求。
+    @Test func largeWatchlistIsSplitIntoBatches() {
+        let symbols = (0..<250).map { String(format: "sh%06d", 600000 + $0) }
+        let urls = TencentQuotes.urls(for: symbols)
+        #expect(urls.count == 3)
+        #expect(urls[0].absoluteString == "https://qt.gtimg.cn/q=" + symbols[0..<100].joined(separator: ","))
+        #expect(urls[2].absoluteString == "https://qt.gtimg.cn/q=" + symbols[200..<250].joined(separator: ","))
+    }
+
+    @Test func smallWatchlistIsOneRequest() {
+        #expect(TencentQuotes.urls(for: ["sh000001", "sz399001"]).map(\.absoluteString) == ["https://qt.gtimg.cn/q=sh000001,sz399001"])
+        #expect(TencentQuotes.urls(for: []).isEmpty)
+    }
+}
+
+@Suite struct QuoteParsing {
+    @Test func parsesEveryRecordWithExchangePrecision() {
+        let quotes = TencentQuotes.parse(quoteSample)
+        #expect(quotes.count == 2)
+
+        let etf = quotes["sh510300"]
+        #expect(etf?.name == "沪深300ETF华泰柏瑞")
+        #expect(etf?.price == "4.063")
+        #expect(etf?.previousClose == "4.080")
+        #expect(etf?.change == "-0.017")
+        #expect(etf?.changePercent == -0.42)
+        #expect(etf?.time == beijing("2026-12-07 16:14:39"))
+        #expect(etf?.direction == .down)
+
+        let stock = quotes["sz300017"]
+        #expect(stock?.name == "网宿科技")
+        #expect(stock?.price == "17.27")
+        #expect(stock?.change == "0.46")
+        #expect(stock?.changePercent == 2.74)
+        #expect(stock?.direction == .up)
+    }
+
+    @Test func decodesGB18030Bytes() throws {
+        let cf = CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
+        let bytes = try #require(quoteSample.data(using: encoding))
+        #expect(bytes != Data(quoteSample.utf8))
+        #expect(TencentQuotes.decode(bytes) == quoteSample)
+    }
+
+    @Test func skipsOtherMarketsAndBrokenRecords() {
+        let text = #"""
+        v_hk00700="100~腾讯控股~00700~400.00";
+        v_sh600000="1~浦发银行~600000~";
+        v_pv_none_match="1";
+        """#
+        #expect(TencentQuotes.parse(text).isEmpty)
+    }
+
+    @Test func zeroPriceMeansNoPrice() {
+        let suspended = Quote(symbol: "sz000001", name: "平安银行", price: "0.00", previousClose: "11.20",
+                              change: "0.00", changePercent: 0, time: nil)
+        #expect(!suspended.hasPrice)
+        #expect(suspended.direction == .flat)
+        #expect(TickerFormat.priceAndPercent(suspended) == "--")
+        #expect(TickerFormat.priceAndPercent(nil) == "--")
+    }
+}
+
+@Suite struct SearchParsing {
+    @Test func keepsOnlyShanghaiShenzhenBeijing() {
+        let results = TencentSearch.parse(searchSample)
+        #expect(results == [SearchResult(symbol: "sh688981", name: "中芯国际", kind: "科创板")])
+    }
+
+    @Test func noResult() {
+        #expect(TencentSearch.parse(#"v_hint="N";"#).isEmpty)
+        #expect(TencentSearch.parse("").isEmpty)
+    }
+
+    @Test func labelsKinds() {
+        let text = #"""
+        v_hint="sh~000001~上证指数~szzs~ZS^sh~510300~沪深300ETF华泰柏瑞~hs300etfhtbr~ETF^sz~300017~网宿科技~wskj~GP-A-CYB^sz~000920~沃顿科技~wdkj~GP-A^jj~000920~易方达财富快线货币C~yfdcfkxhbc~KJ-HB^bj~920819~颖泰生物~ytsw~GP-A"
+        """#
+        let results = TencentSearch.parse(text)
+        #expect(results.map(\.symbol) == ["sh000001", "sh510300", "sz300017", "sz000920", "bj920819"])
+        #expect(results.map(\.kind) == ["指数", "ETF", "创业板", "股票", "股票"])
+    }
+}
+
+@Suite struct Formatting {
+    @Test func percentKeepsSignAndTwoDecimals() {
+        #expect(TickerFormat.percent(1.31) == "+1.31%")
+        #expect(TickerFormat.percent(-0.5) == "-0.50%")
+        #expect(TickerFormat.percent(0) == "0.00%")
+        #expect(TickerFormat.percent(-0.004) == "0.00%")
+    }
+
+    @Test func menuBarNumbers() {
+        let quote = Quote(symbol: "sz300017", name: "网宿科技", price: "17.27", previousClose: "16.81",
+                          change: "0.46", changePercent: 2.74, time: nil)
+        #expect(TickerFormat.priceAndPercent(quote) == "17.27 +2.74%")
+        #expect(TickerFormat.signedChange("0.46") == "+0.46")
+        #expect(TickerFormat.signedChange("-0.017") == "-0.017")
+        #expect(TickerFormat.signedChange("0.00") == "0.00")
+    }
+
+    @Test func shortNames() {
+        #expect(TickerFormat.displayName("上证指数", style: .short) == "上证")
+        #expect(TickerFormat.displayName("*ST金科", style: .short) == "*ST金")
+        #expect(TickerFormat.displayName("ST华微", style: .short) == "ST华")
+        #expect(TickerFormat.displayName("上证指数", style: .full) == "上证指数")
+        #expect(TickerFormat.displayName("上证指数", style: .hidden) == "")
+    }
+
+    @Test func colorConventions() {
+        #expect(TickerFormat.tint(.up, style: .redUp) == .red)
+        #expect(TickerFormat.tint(.down, style: .redUp) == .green)
+        #expect(TickerFormat.tint(.up, style: .greenUp) == .green)
+        #expect(TickerFormat.tint(.down, style: .greenUp) == .red)
+        #expect(TickerFormat.tint(.up, style: .none) == nil)
+        #expect(TickerFormat.tint(.flat, style: .redUp) == nil)
+        // 低调配色沿用红涨绿跌，只是颜色更暗；低调灰不分涨跌。
+        #expect(TickerFormat.tint(.up, style: .subtle) == .red)
+        #expect(TickerFormat.tint(.down, style: .subtle) == .green)
+        #expect(TickerFormat.tint(.flat, style: .subtle) == nil)
+        #expect(TickerFormat.tint(.up, style: .subtleMono) == nil)
+        #expect(TickerFormat.tint(.down, style: .subtleMono) == nil)
+    }
+}
+
+// 菜单栏按自选列表顺序显示勾选了「显示在菜单栏」的几只；排序操作要让菜单栏上的顺序看得见地变化。
+@Suite struct WatchlistOrdering {
+    // 和使用者当前的自选一致：深证、创业不在菜单栏，夹在上证和兴森之间。
+    let list = [
+        Security(symbol: "sh000001", name: "上证指数", showInMenuBar: true),
+        Security(symbol: "sz399001", name: "深证成指", showInMenuBar: false),
+        Security(symbol: "sz399006", name: "创业板指", showInMenuBar: false),
+        Security(symbol: "sz002436", name: "兴森科技", showInMenuBar: true),
+        Security(symbol: "sh600186", name: "莲花控股", showInMenuBar: true),
+        Security(symbol: "sz300017", name: "网宿科技", showInMenuBar: true),
+    ]
+
+    func menuBar(_ list: [Security]) -> [String] {
+        list.filter(\.showInMenuBar).map(\.name)
+    }
+
+    @Test func leftShiftSkipsHiddenAndChangesMenuBar() {
+        let moved = list.shiftedInMenuBar("sz002436", by: -1)
+        #expect(menuBar(moved) == ["兴森科技", "上证指数", "莲花控股", "网宿科技"])
+        #expect(moved.map(\.name) == ["兴森科技", "深证成指", "创业板指", "上证指数", "莲花控股", "网宿科技"])
+    }
+
+    @Test func rightShift() {
+        let moved = list.shiftedInMenuBar("sh000001", by: 1)
+        #expect(menuBar(moved) == ["兴森科技", "上证指数", "莲花控股", "网宿科技"])
+    }
+
+    @Test func shiftAtEdgesOrHiddenDoesNothing() {
+        #expect(list.shiftedInMenuBar("sh000001", by: -1) == list)
+        #expect(list.shiftedInMenuBar("sz300017", by: 1) == list)
+        #expect(list.shiftedInMenuBar("sz399001", by: -1) == list)
+        #expect(list.shiftedInMenuBar("nope", by: 1) == list)
+    }
+
+    @Test func plainShiftInWholeList() {
+        let moved = list.shifted("sz399006", by: -1)
+        #expect(moved.map(\.name) == ["上证指数", "创业板指", "深证成指", "兴森科技", "莲花控股", "网宿科技"])
+        #expect(list.shifted("sh000001", by: -1) == list)
+        #expect(list.shifted("sz300017", by: 1) == list)
+    }
+
+    @Test func addedSecurityIsNotShownInMenuBar() {
+        let added = list.adding(SearchResult(symbol: "sh600519", name: "贵州茅台", kind: "股票"))
+        #expect(added.last == Security(symbol: "sh600519", name: "贵州茅台", showInMenuBar: false))
+        #expect(menuBar(added) == menuBar(list))
+        #expect(added.count == list.count + 1)
+    }
+
+    @Test func addingExistingSecurityChangesNothing() {
+        #expect(list.adding(SearchResult(symbol: "sz002436", name: "兴森科技", kind: "股票")) == list)
+    }
+
+    @Test func moveToFrontIsLeftmostInMenuBar() {
+        let moved = list.movedToFront("sz300017")
+        #expect(menuBar(moved) == ["网宿科技", "上证指数", "兴森科技", "莲花控股"])
+        #expect(list.movedToFront("sh000001") == list)
+    }
+}
+
+// 交易时段按需求定为北京时间工作日 9:25–11:30、13:00–15:00，时段内每 3 秒刷新，时段外不刷新。
+// 2026-12-07 是周一，12-11 是周五，12-12、12-13 是周末，12-14 是周一。
+@Suite struct TradingHours {
+    @Test(arguments: [
+        ("2026-12-07 09:24:59", false),
+        ("2026-12-07 09:25:00", true),
+        ("2026-12-07 10:00:00", true),
+        ("2026-12-07 11:30:00", true),
+        ("2026-12-07 11:30:01", false),
+        ("2026-12-07 12:59:59", false),
+        ("2026-12-07 13:00:00", true),
+        ("2026-12-07 15:00:00", true),
+        ("2026-12-07 15:00:01", false),
+        ("2026-12-12 10:00:00", false),  // 周六
+        ("2026-12-13 10:00:00", false),  // 周日
+    ])
+    func sessions(time: String, trading: Bool) {
+        #expect(MarketClock.isTradingTime(beijing(time)) == trading)
+    }
+
+    @Test(arguments: [
+        // 时段内每 3 秒一次
+        ("2026-12-07 09:25:00", "2026-12-07 09:25:03"),
+        ("2026-12-07 10:00:00", "2026-12-07 10:00:03"),
+        ("2026-12-07 14:59:57", "2026-12-07 15:00:00"),
+        // 下一次会越过收盘：改成收盘后补取
+        ("2026-12-07 11:29:58", "2026-12-07 11:30:10"),
+        ("2026-12-07 14:59:58", "2026-12-07 15:00:10"),
+        // 收盘后补取两次，然后等下一个时段
+        ("2026-12-07 11:30:10", "2026-12-07 11:31:00"),
+        ("2026-12-07 11:31:00", "2026-12-07 13:00:00"),
+        ("2026-12-07 15:00:10", "2026-12-07 15:01:00"),
+        ("2026-12-07 15:01:00", "2026-12-08 09:25:00"),
+        // 时段外不刷新，直接等到下一个时段开始
+        ("2026-12-07 08:00:00", "2026-12-07 09:25:00"),
+        ("2026-12-07 09:20:00", "2026-12-07 09:25:00"),
+        ("2026-12-07 12:00:00", "2026-12-07 13:00:00"),
+        ("2026-12-07 17:00:00", "2026-12-08 09:25:00"),
+        ("2026-12-11 16:00:00", "2026-12-14 09:25:00"),  // 周五收盘后到下周一
+        ("2026-12-12 10:00:00", "2026-12-14 09:25:00"),  // 周六
+    ])
+    func nextRefresh(now: String, expected: String) {
+        #expect(MarketClock.nextRefresh(after: beijing(now), interval: 3) == beijing(expected))
+    }
+}
