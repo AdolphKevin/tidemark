@@ -24,6 +24,8 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var hotKeyProblem: String?
     private let notifier = Notifier()
     private var monitor = AlertMonitor()
+    /// 隐藏行情期间触发的提醒，等重新显示时再发。
+    private var heldAlerts: [(event: AlertEvent, time: Date)] = []
 
     private let barFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
     private let rowFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
@@ -126,7 +128,20 @@ final class StatusController: NSObject, NSMenuDelegate {
             watchlistWindow?.model.reload()
         }
         for event in result.events {
-            notifier.post(event, sound: settings.alertSound)
+            if settings.hideQuotes {
+                heldAlerts.append((event, Date()))
+            } else {
+                notifier.post(event, sound: settings.alertSound)
+            }
+        }
+    }
+
+    /// 重新显示行情时，把隐藏期间暂存的提醒按触发顺序发出去。
+    private func releaseHeldAlerts() {
+        let held = heldAlerts
+        heldAlerts = []
+        for (event, time) in held {
+            notifier.post(event, sound: settings.alertSound, heldSince: time)
         }
     }
 
@@ -183,6 +198,8 @@ final class StatusController: NSObject, NSMenuDelegate {
         button.contentTintColor = nil
         let stale = isStale
         let text = NSMutableAttributedString()
+        // 低调配色下数字变灰不显眼，另加一个标记，不靠颜色也能看出是旧价格。
+        if stale { text.append(barSegment("⚠︎ ", color: palette.neutral)) }
         for (index, security) in shown.enumerated() {
             if index > 0 { text.append(barSegment("   ", color: palette.name)) }
             let quote = quotes[security.symbol]
@@ -505,6 +522,7 @@ final class StatusController: NSObject, NSMenuDelegate {
     @objc private func toggleHideQuotes() {
         settings.hideQuotes.toggle()
         renderBar()
+        if !settings.hideQuotes { releaseHeldAlerts() }
     }
 
     @objc private func openNotificationSettings() {

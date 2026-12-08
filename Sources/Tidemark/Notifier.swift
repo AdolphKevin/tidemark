@@ -31,10 +31,23 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     var isDenied: Bool { status == .denied }
 
-    func post(_ event: AlertEvent, sound: Bool) {
-        post(id: "\(event.symbol)-\(event.title)-\(Date().timeIntervalSince1970)",
-             title: event.title, body: event.body, sound: sound)
+    /// heldSince 不为空表示这条提醒在隐藏行情期间触发、现在才发，正文里注明触发时间。
+    func post(_ event: AlertEvent, sound: Bool, heldSince: Date? = nil) {
+        var body = event.body
+        if let heldSince {
+            body = "\(Self.timeFormatter.string(from: heldSince)) 隐藏行情期间触发：" + body
+        }
+        post(id: "\(event.symbol)-\(event.title)-\(UUID().uuidString)",
+             title: event.title, body: body, sound: sound)
     }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 
     func postTest(sound: Bool) {
         post(id: "test-\(Date().timeIntervalSince1970)", title: "潮痕 测试提醒",
