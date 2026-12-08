@@ -1,9 +1,9 @@
 ---
 title: "异动提醒按行情时间的窗口判断，跳空和同向冷却期内不提醒"
-scope: ["self:Sources/TidemarkCore/Alerts.swift", "self:Sources/TidemarkCore/Tdx.swift"]
+scope: ["self:alerts/Alerts.swift", "self:quotes/Tdx.swift"]
 source: ["self:README.md", "https://github.com/AdolphKevin/tidemark/commit/3640f2a"]
-verified: {"self": {"commit": "c379bb1750de8e12aaeb3c71c679910493e81507", "date": "2026-12-08"}}
-guards: ["self:Tests/TidemarkCoreTests/AlertTests.swift#riseOverThresholdWithinWindow", "self:Tests/TidemarkCoreTests/AlertTests.swift#gapAfterBreakDoesNotAlert", "self:Tests/TidemarkCoreTests/AlertTests.swift#cooldownTenMinutesPerDirection", "self:Tests/TidemarkCoreTests/AlertTests.swift#sameQuoteTimeIsNotNewData", "self:Tests/TidemarkCoreTests/AlertTests.swift#outOfRangeValuesAreClamped"]
+verified: {"self": {"commit": "25e0bfd9904b1548be6d3c1ceb46eca104521d6e", "date": "2026-12-08"}}
+guards: ["self:alerts/tests/AlertTests.swift#riseOverThresholdWithinWindow", "self:alerts/tests/AlertTests.swift#gapAfterBreakDoesNotAlert", "self:alerts/tests/AlertTests.swift#cooldownTenMinutesPerDirection", "self:alerts/tests/AlertTests.swift#sameQuoteTimeIsNotNewData", "self:alerts/tests/AlertTests.swift#outOfRangeValuesAreClamped"]
 tags: ["异动提醒", "快速上涨", "快速下跌", "行情时间", "跳空", "冷却"]
 symbols: ["AlertMonitor", "RapidMoveRule"]
 ---

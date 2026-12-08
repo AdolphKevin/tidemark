@@ -1,6 +1,6 @@
 ---
 title: "880003 平均股价从通达信公开行情服务器取"
-scope: ["self:Sources/TidemarkCore/Tdx.swift", "self:Sources/Tidemark/TdxClient.swift", "self:Sources/Tidemark/QuoteService.swift"]
+scope: ["self:quotes/Tdx.swift", "self:quotes/TdxClient.swift", "self:quotes/QuoteService.swift"]
 source: ["https://github.com/AdolphKevin/tidemark/commit/c379bb1750de8e12aaeb3c71c679910493e81507"]
 status: "accepted"
 tags: ["平均股价", "A股平均股价", "880003", "通达信", "行情源", "自选添加"]

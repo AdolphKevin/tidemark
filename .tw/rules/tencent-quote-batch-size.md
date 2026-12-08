@@ -1,9 +1,9 @@
 ---
 title: "腾讯行情每个请求最多带 100 只"
-scope: ["self:Sources/TidemarkCore/Tencent.swift", "self:Sources/Tidemark/QuoteService.swift"]
+scope: ["self:quotes/Tencent.swift", "self:quotes/QuoteService.swift"]
 source: ["self:README.md", "https://github.com/AdolphKevin/tidemark/commit/3640f2a"]
-verified: {"self": {"commit": "c379bb1750de8e12aaeb3c71c679910493e81507", "date": "2026-12-08"}}
-guards: ["self:Tests/TidemarkCoreTests/TidemarkCoreTests.swift#largeWatchlistIsSplitIntoBatches", "self:Tests/TidemarkCoreTests/TidemarkCoreTests.swift#smallWatchlistIsOneRequest"]
+verified: {"self": {"commit": "25e0bfd9904b1548be6d3c1ceb46eca104521d6e", "date": "2026-12-08"}}
+guards: ["self:quotes/tests/TidemarkCoreTests.swift#largeWatchlistIsSplitIntoBatches", "self:quotes/tests/TidemarkCoreTests.swift#smallWatchlistIsOneRequest"]
 tags: ["腾讯行情", "批量请求", "自选数量", "请求拆分"]
 symbols: ["TencentQuotes.batchSize", "TencentQuotes.urls", "QuoteService.quotes"]
 ---

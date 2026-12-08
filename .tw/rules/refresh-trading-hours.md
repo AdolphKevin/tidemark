@@ -1,9 +1,9 @@
 ---
 title: "只在北京时间工作日交易时段内刷新，收盘后补取两次"
-scope: ["self:Sources/TidemarkCore/Format.swift", "self:Sources/Tidemark/StatusController.swift", "self:Sources/Tidemark/Settings.swift"]
+scope: ["self:app/Format.swift", "self:app/StatusController.swift", "self:app/Settings.swift"]
 source: ["self:README.md", "https://github.com/AdolphKevin/tidemark/commit/3640f2a"]
-verified: {"self": {"commit": "c379bb1750de8e12aaeb3c71c679910493e81507", "date": "2026-12-08"}}
-guards: ["self:Tests/TidemarkCoreTests/TidemarkCoreTests.swift#sessions", "self:Tests/TidemarkCoreTests/TidemarkCoreTests.swift#nextRefresh"]
+verified: {"self": {"commit": "25e0bfd9904b1548be6d3c1ceb46eca104521d6e", "date": "2026-12-08"}}
+guards: ["self:quotes/tests/TidemarkCoreTests.swift#sessions", "self:quotes/tests/TidemarkCoreTests.swift#nextRefresh"]
 tags: ["刷新", "刷新间隔", "交易时段", "收盘价", "休市", "数据过期"]
 symbols: ["MarketClock", "StatusController.scheduleNext", "Settings.refreshSeconds"]
 ---

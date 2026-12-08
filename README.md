@@ -45,5 +45,10 @@
 
 ## 代码结构
 
-- `Sources/TidemarkCore`：行情和搜索结果解析（腾讯 `Tencent.swift`，通达信 `Tdx.swift`）、格式化、交易时段判断、自选排序，有单元测试。
-- `Sources/Tidemark`：菜单栏、下拉菜单、自选管理窗口。
+- `app/` 放应用入口、菜单栏、下拉菜单、显示格式、配色、全局快捷键和应用设置。
+- `watchlist/` 放自选管理窗口、自选数据模型和排序规则。自选列表由 `app/Settings.swift` 保存。
+- `quotes/` 放腾讯和通达信的实时行情与证券搜索，测试在 `quotes/tests/`。
+- `alerts/` 放到价提醒、异动提醒和系统通知，测试在 `alerts/tests/`。
+- `app/Info.plist` 是 `build.sh` 打包应用时使用的配置。
+
+`Package.swift` 列出各目标的源文件。`TidemarkCore` 是纯逻辑库，`Tidemark` 是菜单栏应用，`TidemarkCoreTests` 汇集各领域的现有测试，由 `./test.sh` 统一运行。

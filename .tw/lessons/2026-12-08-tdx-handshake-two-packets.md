@@ -1,9 +1,9 @@
 ---
 title: "通达信行情握手只发前两个包"
-scope: ["self:Sources/TidemarkCore/Tdx.swift", "self:Sources/Tidemark/TdxClient.swift"]
+scope: ["self:quotes/Tdx.swift", "self:quotes/TdxClient.swift"]
 source: ["https://github.com/AdolphKevin/tidemark/commit/c379bb1750de8e12aaeb3c71c679910493e81507", "https://github.com/jiangtaovan/tdxrs/issues/15"]
-verified: {"self": {"commit": "c379bb1750de8e12aaeb3c71c679910493e81507", "date": "2026-12-08"}}
-guards: ["self:Tests/TidemarkCoreTests/TdxTests.swift#handshakeIsTwoPackets", "self:Tests/TidemarkCoreTests/TdxTests.swift#quoteRequestBytes"]
+verified: {"self": {"commit": "25e0bfd9904b1548be6d3c1ceb46eca104521d6e", "date": "2026-12-08"}}
+guards: ["self:quotes/tests/TdxTests.swift#handshakeIsTwoPackets", "self:quotes/tests/TdxTests.swift#quoteRequestBytes"]
 tags: ["通达信", "握手", "行情返回空", "pytdx", "880003"]
 symbols: ["TdxProtocol.handshake", "TdxClient"]
 ---

@@ -12,7 +12,7 @@ app=build/Tidemark.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Tidemark"
-cp Resources/Info.plist "$app/Contents/Info.plist"
+cp app/Info.plist "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 echo "已生成 $app"
 
