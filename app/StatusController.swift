@@ -23,6 +23,8 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var hotKey: GlobalHotKey?
     private var hotKeyProblem: String?
     private let notifier = Notifier()
+    private let structures = StructureCenter()
+    private var structureWindows: [String: StructureWindowController] = [:]
     private var monitor = AlertMonitor()
     /// 隐藏行情期间触发的提醒，等重新显示时再发。
     private var heldAlerts: [(event: AlertEvent, time: Date)] = []
@@ -63,6 +65,9 @@ final class StatusController: NSObject, NSMenuDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(systemDidWake),
             name: NSWorkspace.didWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(structureBatchChanged),
+            name: .structureBatchChanged, object: structures)
         refresh()
     }
 
@@ -190,8 +195,7 @@ final class StatusController: NSObject, NSMenuDelegate {
             button.attributedTitle = NSAttributedString(string: "")
             button.image = Self.icon
             button.contentTintColor = palette.iconTint
-            let key = settings.hotKey == .off ? "" : "，按 \(settings.hotKey.title) 显示"
-            button.toolTip = settings.hideQuotes ? "潮痕：行情已隐藏" + key : "潮痕"
+            button.toolTip = nil
             return
         }
 
@@ -250,7 +254,6 @@ final class StatusController: NSObject, NSMenuDelegate {
             let row = NSMenuItem(title: security.name, action: nil, keyEquivalent: "")
             row.attributedTitle = rowTitle(for: security)
             row.state = security.showInMenuBar ? .on : .off
-            row.toolTip = security.showInMenuBar ? "显示在菜单栏" : "只在这个列表里显示"
             row.submenu = rowSubmenu(for: security, index: index, count: list.count)
             rowItems[security.symbol] = row
             menu.addItem(row)
@@ -258,6 +261,15 @@ final class StatusController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(item("自选管理…（添加、排序、提醒）", #selector(showWatchlistWindow), key: "n"))
+        if let running = structures.batch {
+            let progress = NSMenuItem(title: "正在重算结构 \(running.done)/\(running.total)…", action: nil, keyEquivalent: "")
+            progress.isEnabled = false
+            menu.addItem(progress)
+        } else {
+            let recompute = item("重算全部自选的结构", #selector(recomputeAllStructures))
+            recompute.isEnabled = list.contains { StructureCenter.supports($0.symbol) }
+            menu.addItem(recompute)
+        }
         menu.addItem(.separator())
         menu.addItem(choiceItem("名称显示", choices: [
             ("全称", NameStyle.full.rawValue),
@@ -368,6 +380,11 @@ final class StatusController: NSObject, NSMenuDelegate {
         let symbol = security.symbol
         let list = settings.watchlist
 
+        if StructureCenter.supports(symbol) {
+            submenu.addItem(item("查看结构", #selector(showStructure(_:)), symbol: symbol))
+            submenu.addItem(.separator())
+        }
+
         let toggle = item("显示在菜单栏", #selector(toggleInMenuBar(_:)), symbol: symbol)
         toggle.state = security.showInMenuBar ? .on : .off
         submenu.addItem(toggle)
@@ -437,7 +454,9 @@ final class StatusController: NSObject, NSMenuDelegate {
                 quote: { [weak self] symbol in self?.quotes[symbol] },
                 tint: { [weak self] direction in self?.color(for: direction) },
                 save: { [weak self] list, refetch in self?.saveWatchlist(list, refetch: refetch) },
-                alerts: alerts)
+                alerts: alerts,
+                recompute: { [weak self] symbols in self?.recomputeStructures(symbols) },
+                canRecompute: { StructureCenter.supports($0) })
             watchlistWindow = WatchlistWindowController(model: model)
         }
         notifier.refreshStatus()
@@ -460,12 +479,45 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     /// 自选管理窗口里的改动：保存并刷新菜单栏，但不回头重载窗口（窗口自己已经是最新的）。
     private func saveWatchlist(_ list: [Security], refetch: Bool) {
+        let before = Set(settings.watchlist.map(\.symbol))
+        let added = list.filter { !before.contains($0.symbol) }
         let kept = Set(list.map(\.symbol))
         quotes = quotes.filter { kept.contains($0.key) }
         settings.watchlist = list
         renderBar()
         rebuildMenu()
         if refetch { refresh() }
+        // 新加的票在后台先算一次结构，之后由用户点重算。
+        structures.enqueue(added)
+    }
+
+    // MARK: - 结构
+
+    @objc private func showStructure(_ sender: NSMenuItem) {
+        guard let symbol = sender.representedObject as? String,
+              let security = settings.watchlist.first(where: { $0.symbol == symbol })
+        else { return }
+        if let open = structureWindows[symbol] {
+            open.present()
+            return
+        }
+        let controller = StructureWindowController(security: security, center: structures)
+        controller.onClose = { [weak self] in self?.structureWindows[symbol] = nil }
+        structureWindows[symbol] = controller
+        controller.present()
+    }
+
+    @objc private func recomputeAllStructures() {
+        structures.enqueue(settings.watchlist)
+    }
+
+    private func recomputeStructures(_ symbols: Set<String>) {
+        structures.enqueue(settings.watchlist.filter { symbols.contains($0.symbol) })
+    }
+
+    @objc private func structureBatchChanged() {
+        watchlistWindow?.model.structureNote = structures.batchNote()
+        rebuildMenu()
     }
 
     @objc private func toggleInMenuBar(_ sender: NSMenuItem) {

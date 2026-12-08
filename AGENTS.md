@@ -1,3 +1,41 @@
+# Tidemark 项目规则
+
+本文件是项目规则的唯一来源，`CLAUDE.md` 只引用它。功能、安装与命令行用法以 `README.md` 为准。
+
+Tidemark 是唯一在维护的产品：菜单栏行情与提醒，加上单票结构窗口（日线、30 分、5 分的 K 线、均线、成交量、MACD、笔、线段、中枢）、画图导出和 `tidemark-cli`。chan-product 已冻结，只读不改。
+
+## 硬约束
+
+1. **计算只在 Rust**：K 线校验、前复权、分型、笔、线段、中枢、均线、MACD 都在 `bars/src/`、`structure/` 的 Rust 里算；Rust 不联网、不读写文件。Swift 只负责取数、缓存、界面和命令行，结果原样交给页面或输出。
+2. **结构核心是迁入的，不是重写的**：`structure/czsc-core/` 来自 chan-product，算法、冻结数据和测试随结构纠正才改。结构纠正由用户带证据和预期结构提出（结构窗口画图导出的 JSON），先对齐预期再动代码。
+3. **产品做减法**：买卖点、选股、结构事件推送、自动跟踪名单不在当前产品里；要加先问用户。只保留产品链路用到的代码。
+4. **计算时机**：只在加入自选、用户点重算（结构窗口、菜单“重算全部自选的结构”、自选管理窗口多选）时计算，只算已收盘的 K 线；盘中不自动算。
+5. **行情来源固定**：日线取通达信离线包里的单个成员，腾讯补包里还没有的日子；分钟线取腾讯；除权资料取新浪，等比前复权。来源失败如实标在对应级别，不换来源。口径见 `.tw/decisions/2026-12-08-structure-market-data.md`。
+6. **非必要不加悬停提示**（用户 2026-12-08）：菜单、窗口和图表页都不加 tooltip、`.help`、`title`，说明写在界面文字或页面的操作提示里。现有的只有菜单栏 ⚠︎ 过期提示，用来说明异常状态。
+7. **目录按业务领域**：`app/`、`watchlist/`、`quotes/`、`alerts/`、`bars/`、`structure/`、`chart/`、`cli/`、`review/`，同领域的 Swift、Rust、网页与测试放在一起，不按语言建目录。
+
+## 命令
+
+```sh
+./test.sh                  # 先编 Rust 静态库，再跑 Swift 测试
+cargo test --workspace     # Rust 测试
+./build.sh                 # 打包 build/Tidemark.app，不安装
+```
+
+- `Package.swift` 按文件列出各目标的源文件：新增 Swift 文件要加进对应列表，非 Swift 文件加进排除列表，否则构建报错或文件被编进错误的目标。
+- 直接 `swift build` 前先 `cargo build --locked --release -p tidemark-structure --target-dir target`；`build.sh`、`test.sh` 已包含这一步。
+- `./build.sh install` 会退出并替换用户正在用的 Tidemark，同时装 `~/.local/bin/tidemark-cli`：先问用户。
+- 试 CLI 时用 `TIDEMARK_DATA_DIRECTORY=<临时目录>`，不碰用户的缓存 `~/Library/Application Support/Tidemark/StructureData/`。
+- 结构页在浏览器里预览：`chart/web/sample/payload.js`（不入库、不打包）写成 `window.TIDEMARK_SAMPLE = <tidemark-cli structure <代码> --full 输出数组的第一项>;`，再打开 `chart/web/index.html`。
+
+## 复盘
+
+用户说复盘时用 `review/` 下的技能 `tidemark-review`（Claude Code 经 `.claude/skills/` 链接）。
+
+## 验收
+
+需求完成以未参与实现的验收者经真实入口（菜单栏、结构窗口、自选管理窗口、`tidemark-cli`）执行场景、核对结果并留证为准；测试通过只用于交付准备。结构对不对由用户纠正，不在验收范围内。
+
 <!-- team-workflow:guidance:knowledge start -->
 ## 项目知识
 

@@ -1,0 +1,56 @@
+import CTidemarkStructure
+import Foundation
+
+enum RustStructure {
+    struct Level: Encodable {
+        var bars: [Bar] = []
+        var error: String?
+    }
+
+    struct Input: Encodable {
+        let symbol: String
+        let name: String
+        let precision: Int
+        let computedAt: String
+        let marketTime: String
+        let levels: [String: Level]
+        let rights: Rights?
+        let rightsError: String?
+    }
+
+    private struct Preparation: Encodable {
+        let period: Period
+        let archiveSymbol: String?
+        let bars: [Bar]
+        let marketTime: String
+    }
+
+    private struct Prepared: Decodable { let bars: [Bar] }
+    private struct Failure: Decodable { let error: String }
+
+    static func prepare(_ bars: [Bar], period: Period, marketTime: String,
+                        archiveSymbol: String? = nil) throws -> [Bar] {
+        guard !bars.isEmpty else { return [] }
+        let input = Preparation(period: period, archiveSymbol: archiveSymbol, bars: bars, marketTime: marketTime)
+        let data = try call(tidemark_bars_prepare, input: input)
+        return try JSONDecoder().decode(Prepared.self, from: data).bars
+    }
+
+    static func compute(_ input: Input) throws -> Data { try call(tidemark_structure_compute, input: input) }
+
+    private static func call<T: Encodable>(
+        _ function: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?,
+        input: T
+    ) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let text = String(decoding: try encoder.encode(input), as: UTF8.self)
+        guard let output = text.withCString(function) else { throw StructureError("Rust 没有返回结构数据") }
+        defer { tidemark_structure_free(output) }
+        let data = Data(bytes: output, count: strlen(output))
+        if let failure = try? JSONDecoder().decode(Failure.self, from: data) {
+            throw StructureError(failure.error)
+        }
+        return data
+    }
+}

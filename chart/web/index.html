@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>结构</title>
+<link rel="stylesheet" href="chart.css">
+<script src="vendor/lightweight-charts-5.2.1.standalone.production.js"></script>
+</head>
+<body>
+<header class="bar">
+  <div class="ident">
+    <span class="name" id="name"></span>
+    <span class="code" id="code"></span>
+    <span class="price" id="price"></span>
+    <span class="chg" id="chg"></span>
+  </div>
+  <nav class="levels" id="levels" role="tablist" aria-label="级别"></nav>
+  <div class="toggles">
+    <span class="toggle" id="toggle-ma"><kbd>Tab</kbd>均线</span>
+    <span class="toggle" id="toggle-structure"><kbd>⇪</kbd>结构</span>
+  </div>
+  <div class="spacer"></div>
+  <span class="meta" id="meta"></span>
+  <button class="recompute" id="recompute" type="button">重算</button>
+</header>
+<main class="body">
+  <aside class="tools" id="tools" aria-label="画图">
+    <button type="button" data-tool="view">↖</button>
+    <button type="button" data-tool="pen">笔</button>
+    <button type="button" data-tool="segment">段</button>
+    <button type="button" data-tool="zone">枢</button>
+    <span class="sep"></span>
+    <button type="button" data-action="undo">↶</button>
+    <button type="button" data-action="clear">清</button>
+    <button type="button" data-action="export">导出</button>
+    <span class="count" id="count"></span>
+  </aside>
+  <section class="chart-wrap">
+    <div id="chart"></div>
+    <div class="legend" id="legend"></div>
+    <div class="hint" id="hint"></div>
+    <div class="status" id="status" role="status"></div>
+  </section>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<script src="chart.js"></script>
+</body>
+</html>

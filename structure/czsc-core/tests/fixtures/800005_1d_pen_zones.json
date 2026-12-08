@@ -1,0 +1,695 @@
+{
+  "schema": "chan-product/pen-zone-golden",
+  "version": 1,
+  "symbol": "index.em.800005",
+  "freq": "日线",
+  "as_of": "2026-09-02 15:00",
+  "manual_annotation": {
+    "path": "manual/index_em_800005_1d_manual_annotations.json",
+    "sha256": "a9eaf6fa2730708c07d43c4f9434edaddb17fa9d4fa36a5280741ea42e03d8a7",
+    "zones": [
+      {
+        "id": "MZ0",
+        "direction": "上涨",
+        "low": 22.34,
+        "high": 22.99
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "time": "2020-09-03 15:00",
+      "value": 23.69
+    },
+    {
+      "time": "2020-09-11 15:00",
+      "value": 21.4
+    },
+    {
+      "time": "2020-09-21 15:00",
+      "value": 22.99
+    },
+    {
+      "time": "2020-09-28 15:00",
+      "value": 21.97
+    },
+    {
+      "time": "2020-10-14 15:00",
+      "value": 23.84
+    },
+    {
+      "time": "2020-10-26 15:00",
+      "value": 22.34
+    },
+    {
+      "time": "2020-11-09 15:00",
+      "value": 24.12
+    },
+    {
+      "time": "2020-11-27 15:00",
+      "value": 22.88
+    },
+    {
+      "time": "2020-12-07 15:00",
+      "value": 23.82
+    },
+    {
+      "time": "2020-12-29 15:00",
+      "value": 22.72
+    },
+    {
+      "time": "2021-01-06 15:00",
+      "value": 24.36
+    },
+    {
+      "time": "2021-01-14 15:00",
+      "value": 22.97
+    },
+    {
+      "time": "2021-01-25 15:00",
+      "value": 24.71
+    },
+    {
+      "time": "2021-03-09 15:00",
+      "value": 21.68
+    },
+    {
+      "time": "2021-04-26 15:00",
+      "value": 24.42
+    },
+    {
+      "time": "2021-05-11 15:00",
+      "value": 23.0
+    },
+    {
+      "time": "2021-06-02 15:00",
+      "value": 25.48
+    },
+    {
+      "time": "2021-06-16 15:00",
+      "value": 24.49
+    },
+    {
+      "time": "2021-07-21 15:00",
+      "value": 26.68
+    },
+    {
+      "time": "2021-07-28 15:00",
+      "value": 24.24
+    },
+    {
+      "time": "2021-08-25 15:00",
+      "value": 27.49
+    },
+    {
+      "time": "2021-09-01 15:00",
+      "value": 26.04
+    },
+    {
+      "time": "2021-09-08 15:00",
+      "value": 27.15
+    },
+    {
+      "time": "2021-10-12 15:00",
+      "value": 25.0
+    },
+    {
+      "time": "2021-11-30 15:00",
+      "value": 28.78
+    },
+    {
+      "time": "2022-01-10 15:00",
+      "value": 26.93
+    },
+    {
+      "time": "2022-01-17 15:00",
+      "value": 27.9
+    },
+    {
+      "time": "2022-02-14 15:00",
+      "value": 24.36
+    },
+    {
+      "time": "2022-03-01 15:00",
+      "value": 25.99
+    },
+    {
+      "time": "2022-04-27 15:00",
+      "value": 18.65
+    },
+    {
+      "time": "2022-06-28 15:00",
+      "value": 24.39
+    },
+    {
+      "time": "2022-07-13 15:00",
+      "value": 22.96
+    },
+    {
+      "time": "2022-08-19 15:00",
+      "value": 25.65
+    },
+    {
+      "time": "2022-10-10 15:00",
+      "value": 20.58
+    },
+    {
+      "time": "2022-11-07 15:00",
+      "value": 23.75
+    },
+    {
+      "time": "2022-12-23 15:00",
+      "value": 21.39
+    },
+    {
+      "time": "2023-02-16 15:00",
+      "value": 24.9
+    },
+    {
+      "time": "2023-03-17 15:00",
+      "value": 23.11
+    },
+    {
+      "time": "2023-04-17 15:00",
+      "value": 24.56
+    },
+    {
+      "time": "2023-06-09 15:00",
+      "value": 21.85
+    },
+    {
+      "time": "2023-06-20 15:00",
+      "value": 22.63
+    },
+    {
+      "time": "2023-08-25 15:00",
+      "value": 19.74
+    },
+    {
+      "time": "2023-09-06 15:00",
+      "value": 21.23
+    },
+    {
+      "time": "2023-09-22 15:00",
+      "value": 19.89
+    },
+    {
+      "time": "2023-10-12 15:00",
+      "value": 20.7
+    },
+    {
+      "time": "2023-10-23 15:00",
+      "value": 18.92
+    },
+    {
+      "time": "2023-11-21 15:00",
+      "value": 21.48
+    },
+    {
+      "time": "2024-02-06 15:00",
+      "value": 13.95
+    },
+    {
+      "time": "2024-03-21 15:00",
+      "value": 19.38
+    },
+    {
+      "time": "2024-04-16 15:00",
+      "value": 16.51
+    },
+    {
+      "time": "2024-05-10 15:00",
+      "value": 18.72
+    },
+    {
+      "time": "2024-09-18 15:00",
+      "value": 13.97
+    },
+    {
+      "time": "2024-10-08 15:00",
+      "value": 21.18
+    },
+    {
+      "time": "2024-10-14 15:00",
+      "value": 17.41
+    },
+    {
+      "time": "2024-10-29 15:00",
+      "value": 19.99
+    },
+    {
+      "time": "2024-11-04 15:00",
+      "value": 19.04
+    },
+    {
+      "time": "2024-11-12 15:00",
+      "value": 21.72
+    },
+    {
+      "time": "2024-11-19 15:00",
+      "value": 19.54
+    },
+    {
+      "time": "2024-12-10 15:00",
+      "value": 21.63
+    },
+    {
+      "time": "2025-01-13 15:00",
+      "value": 18.31
+    },
+    {
+      "time": "2025-03-18 15:00",
+      "value": 22.85
+    },
+    {
+      "time": "2025-04-09 15:00",
+      "value": 17.77
+    },
+    {
+      "time": "2025-05-13 15:00",
+      "value": 21.97
+    },
+    {
+      "time": "2025-06-23 15:00",
+      "value": 20.63
+    },
+    {
+      "time": "2025-08-27 15:00",
+      "value": 26.39
+    },
+    {
+      "time": "2025-09-04 15:00",
+      "value": 24.37
+    },
+    {
+      "time": "2025-09-18 15:00",
+      "value": 27.05
+    },
+    {
+      "time": "2025-10-17 15:00",
+      "value": 25.14
+    },
+    {
+      "time": "2025-10-29 15:00",
+      "value": 26.81
+    },
+    {
+      "time": "2025-11-05 15:00",
+      "value": 25.87
+    },
+    {
+      "time": "2025-11-13 15:00",
+      "value": 26.71
+    },
+    {
+      "time": "2025-11-21 15:00",
+      "value": 24.73
+    },
+    {
+      "time": "2026-01-26 15:00",
+      "value": 30.43
+    },
+    {
+      "time": "2026-02-02 15:00",
+      "value": 28.71
+    },
+    {
+      "time": "2026-02-27 15:00",
+      "value": 30.45
+    },
+    {
+      "time": "2026-03-23 15:00",
+      "value": 26.23
+    },
+    {
+      "time": "2026-05-21 15:00",
+      "value": 33.67
+    },
+    {
+      "time": "2026-06-08 15:00",
+      "value": 29.66
+    },
+    {
+      "time": "2026-07-01 15:00",
+      "value": 33.32
+    },
+    {
+      "time": "2026-07-21 15:00",
+      "value": 23.98
+    },
+    {
+      "time": "2026-08-18 15:00",
+      "value": 29.62
+    }
+  ],
+  "segments": [
+    {
+      "start": 1,
+      "end": 5,
+      "completed": true
+    },
+    {
+      "start": 6,
+      "end": 8,
+      "completed": true
+    },
+    {
+      "start": 9,
+      "end": 19,
+      "completed": true
+    },
+    {
+      "start": 20,
+      "end": 28,
+      "completed": true
+    },
+    {
+      "start": 29,
+      "end": 31,
+      "completed": true
+    },
+    {
+      "start": 32,
+      "end": 40,
+      "completed": true
+    },
+    {
+      "start": 41,
+      "end": 45,
+      "completed": true
+    },
+    {
+      "start": 46,
+      "end": 50,
+      "completed": true
+    },
+    {
+      "start": 51,
+      "end": 55,
+      "completed": true
+    },
+    {
+      "start": 56,
+      "end": 60,
+      "completed": true
+    },
+    {
+      "start": 61,
+      "end": 65,
+      "completed": true
+    },
+    {
+      "start": 66,
+      "end": 70,
+      "completed": true
+    },
+    {
+      "start": 71,
+      "end": 75,
+      "completed": true
+    },
+    {
+      "start": 76,
+      "end": 78,
+      "completed": false
+    }
+  ],
+  "zones": [
+    {
+      "entry_component": 1,
+      "first_three": [
+        2,
+        3,
+        4
+      ],
+      "direction": "上涨",
+      "low": 22.34,
+      "high": 22.99,
+      "departure_component": 13,
+      "retest_component": 14,
+      "termination_type": "third_buy",
+      "confirmation_time": "2021-05-11 15:00",
+      "state": "terminated"
+    },
+    {
+      "entry_component": 15,
+      "first_three": [
+        16,
+        17,
+        18
+      ],
+      "direction": "上涨",
+      "low": 24.49,
+      "high": 25.48,
+      "departure_component": 23,
+      "retest_component": 24,
+      "termination_type": "third_buy",
+      "confirmation_time": "2022-01-10 15:00",
+      "state": "terminated"
+    },
+    {
+      "entry_component": 32,
+      "first_three": [
+        33,
+        34,
+        35
+      ],
+      "direction": "下跌",
+      "low": 21.39,
+      "high": 23.75,
+      "departure_component": 40,
+      "retest_component": 41,
+      "termination_type": "third_sell",
+      "confirmation_time": "2023-09-06 15:00",
+      "state": "terminated"
+    },
+    {
+      "entry_component": 40,
+      "first_three": [
+        41,
+        42,
+        43
+      ],
+      "direction": "下跌",
+      "low": 19.89,
+      "high": 20.7,
+      "departure_component": 46,
+      "retest_component": 47,
+      "termination_type": "third_sell",
+      "confirmation_time": "2024-03-21 15:00",
+      "state": "terminated"
+    },
+    {
+      "entry_component": 47,
+      "first_three": [
+        48,
+        49,
+        50
+      ],
+      "direction": "上涨",
+      "low": 16.51,
+      "high": 18.72,
+      "departure_component": 53,
+      "retest_component": 54,
+      "termination_type": "third_buy",
+      "confirmation_time": "2024-11-04 15:00",
+      "state": "terminated"
+    },
+    {
+      "entry_component": 53,
+      "first_three": [
+        54,
+        55,
+        56
+      ],
+      "direction": "上涨",
+      "low": 19.54,
+      "high": 19.99,
+      "departure_component": 61,
+      "retest_component": 62,
+      "termination_type": "third_buy",
+      "confirmation_time": "2025-06-23 15:00",
+      "retest_value": 20.63,
+      "state": "terminated"
+    },
+    {
+      "entry_component": 63,
+      "first_three": [
+        64,
+        65,
+        66
+      ],
+      "direction": "上涨",
+      "low": 25.14,
+      "high": 26.39,
+      "departure_component": 71,
+      "retest_component": 72,
+      "termination_type": "third_buy",
+      "confirmation_time": "2026-02-02 15:00",
+      "state": "terminated"
+    },
+    {
+      "entry_component": 71,
+      "first_three": [
+        72,
+        73,
+        74
+      ],
+      "direction": "上涨",
+      "low": 28.71,
+      "high": 30.43,
+      "departure_component": null,
+      "retest_component": null,
+      "termination_type": null,
+      "confirmation_time": null,
+      "state": "active"
+    }
+  ],
+  "b21_inclusion": {
+    "start": "2021-09-01 15:00",
+    "end": "2021-09-08 15:00",
+    "merged_center_bar_count": 5,
+    "raw_bars": [
+      {
+        "dt": "2021-08-25 15:00",
+        "symbol": "index.em.800005",
+        "open": 27.31,
+        "close": 27.49,
+        "high": 27.49,
+        "low": 27.14,
+        "vol": 924484719.0,
+        "amount": 1314212403329.0
+      },
+      {
+        "dt": "2021-08-26 15:00",
+        "symbol": "index.em.800005",
+        "open": 27.47,
+        "close": 27.07,
+        "high": 27.47,
+        "low": 27.04,
+        "vol": 1020627071.0,
+        "amount": 1374049114445.0
+      },
+      {
+        "dt": "2021-08-27 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.96,
+        "close": 27.02,
+        "high": 27.12,
+        "low": 26.91,
+        "vol": 966253150.0,
+        "amount": 1344014295524.0
+      },
+      {
+        "dt": "2021-08-30 15:00",
+        "symbol": "index.em.800005",
+        "open": 27.04,
+        "close": 26.96,
+        "high": 27.28,
+        "low": 26.87,
+        "vol": 1063634891.0,
+        "amount": 1577826697462.0
+      },
+      {
+        "dt": "2021-08-31 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.86,
+        "close": 26.62,
+        "high": 26.88,
+        "low": 26.44,
+        "vol": 1053350472.0,
+        "amount": 1481693229882.0
+      },
+      {
+        "dt": "2021-09-01 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.59,
+        "close": 26.41,
+        "high": 26.59,
+        "low": 26.04,
+        "vol": 1268202983.0,
+        "amount": 1710743258797.0
+      },
+      {
+        "dt": "2021-09-02 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.34,
+        "close": 26.44,
+        "high": 26.49,
+        "low": 26.33,
+        "vol": 1094193386.0,
+        "amount": 1433712810036.0
+      },
+      {
+        "dt": "2021-09-03 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.35,
+        "close": 26.27,
+        "high": 26.6,
+        "low": 26.1,
+        "vol": 1211592495.0,
+        "amount": 1572767274480.0
+      },
+      {
+        "dt": "2021-09-06 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.2,
+        "close": 26.79,
+        "high": 26.8,
+        "low": 26.15,
+        "vol": 1052661224.0,
+        "amount": 1425857293550.0
+      },
+      {
+        "dt": "2021-09-07 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.74,
+        "close": 27.06,
+        "high": 27.06,
+        "low": 26.74,
+        "vol": 1079005067.0,
+        "amount": 1401964988730.0
+      },
+      {
+        "dt": "2021-09-08 15:00",
+        "symbol": "index.em.800005",
+        "open": 27.02,
+        "close": 26.94,
+        "high": 27.15,
+        "low": 26.85,
+        "vol": 1196367042.0,
+        "amount": 1474360490350.0
+      },
+      {
+        "dt": "2021-09-09 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.88,
+        "close": 26.8,
+        "high": 26.96,
+        "low": 26.63,
+        "vol": 1175270379.0,
+        "amount": 1431792570037.0
+      },
+      {
+        "dt": "2021-09-10 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.77,
+        "close": 26.93,
+        "high": 26.98,
+        "low": 26.64,
+        "vol": 1208365541.0,
+        "amount": 1543604508377.0
+      },
+      {
+        "dt": "2021-09-13 15:00",
+        "symbol": "index.em.800005",
+        "open": 26.87,
+        "close": 26.69,
+        "high": 26.95,
+        "low": 26.62,
+        "vol": 1106135184.0,
+        "amount": 1462824689958.0
+      }
+    ]
+  }
+}

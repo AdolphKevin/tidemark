@@ -1,0 +1,99 @@
+{
+  "schema": "czsc/segment-lesson-cases",
+  "version": 1,
+  "source": {
+    "page_id": "19cc718f0100496ca1877dd7656a5211",
+    "document": "docs/基础知识/01 图形结构/线段的基础概念与划分.md",
+    "note": "pixel_y records the red polyline vertices from each question panel; answers contain the expected completed segment endpoints"
+  },
+  "cases": [
+    {
+      "id": "06-1",
+      "question_image": "06.webp",
+      "answer_image": "07.webp",
+      "panel": "top-left",
+      "pixel_y": [210.5, 147.0, 172.5, 119.0, 146.5, 95.5, 128.5, 110.0, 149.0, 117.5, 130.0, 83.0],
+      "expected_finished_endpoints": [0, 5, 8]
+    },
+    {
+      "id": "06-2",
+      "question_image": "06.webp",
+      "answer_image": "07.webp",
+      "panel": "top-middle",
+      "pixel_y": [207.0, 153.5, 171.0, 131.5, 151.0, 78.0, 111.0, 90.0, 133.5, 101.0, 118.0, 58.0],
+      "expected_finished_endpoints": [0, 5, 8]
+    },
+    {
+      "id": "06-3",
+      "question_image": "06.webp",
+      "answer_image": "07.webp",
+      "panel": "top-right",
+      "pixel_y": [190.0, 141.5, 162.5, 119.5, 143.5, 66.0, 98.0, 78.5, 112.5, 35.5, 83.5, 63.5, 107.0],
+      "expected_finished_endpoints": [0, 9]
+    },
+    {
+      "id": "06-4",
+      "question_image": "06.webp",
+      "answer_image": "07.webp",
+      "panel": "bottom-left",
+      "pixel_y": [398.5, 341.0, 364.0, 317.0, 343.0, 264.0, 298.5, 281.0, 311.0, 269.0, 279.5, 226.5],
+      "expected_finished_endpoints": [0, 5, 8]
+    },
+    {
+      "id": "06-5",
+      "question_image": "06.webp",
+      "answer_image": "07.webp",
+      "panel": "bottom-middle",
+      "pixel_y": [394.5, 337.0, 358.5, 313.0, 329.0, 266.0, 293.5, 277.0, 305.5, 230.0, 269.5, 247.5, 261.5, 235.5, 276.0, 255.0, 301.0],
+      "expected_finished_endpoints": [0, 5, 8, 13]
+    },
+    {
+      "id": "06-6",
+      "question_image": "06.webp",
+      "answer_image": "07.webp",
+      "panel": "bottom-right",
+      "pixel_y": [380.0, 315.0, 337.5, 274.5, 295.0, 220.5, 259.0, 242.0, 274.0, 179.0, 220.0, 201.0, 233.0, 211.5, 221.5, 192.0, 240.5, 221.5, 260.0],
+      "expected_finished_endpoints": [0, 9, 12, 15]
+    },
+    {
+      "id": "08-left",
+      "question_image": "08.webp",
+      "answer_image": "09.webp",
+      "panel": "left",
+      "pixel_y": [276.5, 183.0, 214.0, 132.5, 173.5, 95.5, 139.5, 76.0, 124.5, 99.0, 157.0, 47.0, 115.0, 95.5, 176.5],
+      "expected_finished_endpoints": [0, 7]
+    },
+    {
+      "id": "08-right",
+      "question_image": "08.webp",
+      "answer_image": "09.webp",
+      "panel": "right",
+      "pixel_y": [274.0, 185.0, 218.5, 127.5, 164.0, 48.5, 96.5, 71.0, 110.5, 14.5, 77.5, 49.0, 149.5],
+      "expected_finished_endpoints": [0, 9]
+    },
+    {
+      "id": "10-left",
+      "question_image": "10.webp",
+      "answer_image": "11.webp",
+      "panel": "left",
+      "pixel_y": [355.0, 219.5, 275.5, 97.0, 206.0, 148.0, 190.0, 45.6, 112.5, 81.5, 148.0, 13.0, 92.0, 55.5, 182.5],
+      "expected_finished_endpoints": [0, 7]
+    },
+    {
+      "id": "10-right",
+      "question_image": "10.webp",
+      "answer_image": "11.webp",
+      "panel": "right",
+      "pixel_y": [333.5, 196.0, 255.0, 115.0, 200.5, 45.0, 239.5, 155.0, 211.0, 168.0, 221.0, 104.5, 162.5, 63.5],
+      "expected_finished_endpoints": [0, 5, 10]
+    },
+    {
+      "id": "12-ultimate",
+      "question_image": "12.webp",
+      "answer_image": "13.webp",
+      "panel": "full",
+      "pixel_y": [303.0, 226.0, 258.5, 178.5, 205.3, 99.5, 142.5, 118.5, 156.5, 47.0, 104.5, 79.0, 153.0, 120.0, 210.5, 172.0, 228.5, 184.0, 213.5, 163.5, 195.5, 144.0, 244.0, 168.0, 191.0, 52.0, 122.0, 21.0, 152.0, 80.5, 124.0, 92.0, 136.5, 49.5, 86.5, 15.5, 133.5, 102.0, 197.5, 149.0, 177.0, 154.0, 228.0, 189.3, 212.0, 151.0],
+      "expected_finished_endpoints": [0, 9, 16, 27, 32, 35, 42]
+    }
+  ]
+}

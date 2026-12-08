@@ -1,0 +1,15 @@
+[package]
+name = "tidemark-structure"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+czsc-core = { path = "../czsc-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tidemark-bars = { path = "../../bars" }

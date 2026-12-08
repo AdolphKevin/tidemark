@@ -33,6 +33,8 @@ final class WatchlistModel: ObservableObject {
     @Published private(set) var notificationsDenied = false
     /// 每取到一轮行情加一，让列表里的现价和涨跌跟着刷新。
     @Published private(set) var quotesVersion = 0
+    /// 结构重算的进度说明，由 StatusController 更新。
+    @Published var structureNote: String?
 
     private let service: QuoteService
     private let load: () -> [Security]
@@ -40,6 +42,8 @@ final class WatchlistModel: ObservableObject {
     private let tint: (Direction) -> NSColor?
     private let save: (_ list: [Security], _ refetch: Bool) -> Void
     private let alerts: AlertSettingsAccess
+    private let recompute: (Set<String>) -> Void
+    private let canRecompute: (String) -> Bool
     private var task: Task<Void, Never>?
 
     init(service: QuoteService,
@@ -47,13 +51,17 @@ final class WatchlistModel: ObservableObject {
          quote: @escaping (String) -> Quote?,
          tint: @escaping (Direction) -> NSColor?,
          save: @escaping (_ list: [Security], _ refetch: Bool) -> Void,
-         alerts: AlertSettingsAccess) {
+         alerts: AlertSettingsAccess,
+         recompute: @escaping (Set<String>) -> Void = { _ in },
+         canRecompute: @escaping (String) -> Bool = { _ in false }) {
         self.service = service
         self.load = load
         self.quote = quote
         self.tint = tint
         self.save = save
         self.alerts = alerts
+        self.recompute = recompute
+        self.canRecompute = canRecompute
         self.items = load()
         self.alertPrefs = alerts.load()
         self.notificationsDenied = alerts.notificationsDenied()
@@ -149,6 +157,17 @@ final class WatchlistModel: ObservableObject {
         save(items, false)
     }
 
+    /// 选中的票里能算结构的（通达信自编指数不算）。
+    func structureTargets(_ selection: Set<String>) -> Set<String> {
+        Set(items.map(\.symbol).filter { selection.contains($0) && canRecompute($0) })
+    }
+
+    func recomputeStructures(_ selection: Set<String>) {
+        let targets = structureTargets(selection)
+        guard !targets.isEmpty else { return }
+        recompute(targets)
+    }
+
     func remove(_ symbol: String) {
         items.removeAll { $0.symbol == symbol }
         save(items, false)
@@ -195,6 +214,7 @@ struct WatchlistView: View {
     @ObservedObject var model: WatchlistModel
     @FocusState private var searchFocused: Bool
     @State private var editingAlert: String?
+    @State private var selection = Set<String>()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -215,12 +235,26 @@ struct WatchlistView: View {
                     .foregroundStyle(.secondary)
             }
 
+            HStack(spacing: 8) {
+                let targets = model.structureTargets(selection)
+                Button(targets.isEmpty ? "重算所选的结构" : "重算所选的结构（\(targets.count)）") {
+                    model.recomputeStructures(selection)
+                }
+                .disabled(targets.isEmpty)
+                if let note = model.structureNote {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
             if model.items.isEmpty {
                 Text("还没有自选，在上面搜索添加。")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List {
+                List(selection: $selection) {
                     ForEach(model.items, id: \.symbol) { item in
                         row(item)
                     }
@@ -274,7 +308,6 @@ struct WatchlistView: View {
         HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal")
                 .foregroundStyle(.tertiary)
-                .help("拖动调整顺序")
             Text(item.name)
             Text(item.symbol.uppercased())
                 .font(.system(.callout, design: .monospaced))
@@ -292,7 +325,6 @@ struct WatchlistView: View {
                 Image(systemName: item.hasPriceAlert ? "bell.fill" : "bell")
             }
             .buttonStyle(.borderless)
-            .help("到价提醒：涨到或跌到多少时提醒")
             .popover(isPresented: Binding(
                 get: { editingAlert == item.symbol },
                 set: { if !$0 { editingAlert = nil } })) {
@@ -312,7 +344,6 @@ struct WatchlistView: View {
                 Image(systemName: "trash")
             }
             .buttonStyle(.borderless)
-            .help("从自选中删除")
         }
         .padding(.vertical, 2)
     }

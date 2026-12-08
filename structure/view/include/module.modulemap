@@ -1,0 +1,4 @@
+module CTidemarkStructure [system] {
+    header "tidemark_structure.h"
+    export *
+}
