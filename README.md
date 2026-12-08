@@ -86,7 +86,7 @@ tidemark-cli structure sh600111 --cached
 - `structure/` 放缠论结构、指标、结构 JSON 及 Swift 调用 Rust 的接口。
 - `chart/` 放结构窗口和窗口里的图表页（`chart/web/`，用 TradingView Lightweight Charts 5.2.1）。
 - `cli/` 放自选与结构的命令行入口。
-- `review/` 放复盘技能 `tidemark-review`。
+- `review/` 放复盘技能 `tidemark-review` 和用户的读盘与买点方法 `user-method.md`。
 - `app/Info.plist` 是 `build.sh` 打包应用时使用的配置。
 
 `Package.swift` 列出各目标的源文件。`TidemarkCore` 提供应用和命令行共用的 `StructureService`，通过 `CTidemarkStructure` 调用 Rust。现有 Swift 测试由 `./test.sh` 统一运行。
