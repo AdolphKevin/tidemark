@@ -88,7 +88,7 @@ func beijing(_ text: String) -> Date {
 @Suite struct SearchParsing {
     @Test func keepsOnlyShanghaiShenzhenBeijing() {
         let results = TencentSearch.parse(searchSample)
-        #expect(results == [SearchResult(symbol: "sh688981", name: "中芯国际", kind: "科创板")])
+        #expect(results == [SearchResult(symbol: "sh688981", name: "中芯国际", kind: "股票")])
     }
 
     @Test func noResult() {
@@ -102,7 +102,38 @@ func beijing(_ text: String) -> Date {
         """#
         let results = TencentSearch.parse(text)
         #expect(results.map(\.symbol) == ["sh000001", "sh510300", "sz300017", "sz000920", "bj920819"])
-        #expect(results.map(\.kind) == ["指数", "ETF", "创业板", "股票", "股票"])
+        // 种类只分股票、指数、基金这些；创业板、科创板、北交所由代码判断，画成标记
+        #expect(results.map(\.kind) == ["指数", "ETF", "股票", "股票", "股票"])
+    }
+}
+
+@Suite struct ListingBoards {
+    @Test func stocksByCodePrefix() {
+        let cases: [(String, ListingBoard)] = [
+            ("sh600519", .main), ("sh601318", .main), ("sh603259", .main), ("sh605499", .main),
+            ("sz000001", .main), ("sz001979", .main), ("sz002463", .main), ("sz003816", .main),
+            ("sz300017", .chiNext), ("sz301269", .chiNext), ("SZ300750", .chiNext),
+            ("sh688981", .star), ("sh689009", .star),
+            ("bj920819", .beijing), ("bj430047", .beijing), ("bj835185", .beijing),
+        ]
+        for (symbol, board) in cases {
+            #expect(ListingBoard(symbol: symbol) == board, "\(symbol)")
+        }
+    }
+
+    /// 指数、ETF、LOF、B 股、通达信自编指数没有板块；sh588 开头的是科创板 ETF，不是科创板股票。
+    @Test func nonStocksHaveNoBoard() {
+        for symbol in ["sh000001", "sz399006", "bj899050", "sh510300", "sh588000", "sz159915", "sz161725",
+                       "sh900901", "sz200002", "tdx880003", "sh60051", "shabcdef"] {
+            #expect(ListingBoard(symbol: symbol) == nil, "\(symbol)")
+        }
+    }
+
+    @Test func onlyNonMainBoardsHaveMarks() {
+        #expect(ListingBoard.main.mark == nil)
+        #expect(ListingBoard.chiNext.mark == "创")
+        #expect(ListingBoard.star.mark == "科")
+        #expect(ListingBoard.beijing.mark == "北")
     }
 }
 

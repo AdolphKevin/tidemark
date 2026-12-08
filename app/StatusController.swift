@@ -348,6 +348,10 @@ final class StatusController: NSObject, NSMenuDelegate {
         ]
         let base: [NSAttributedString.Key: Any] = [.font: rowFont, .paragraphStyle: paragraph]
         let title = NSMutableAttributedString(string: quote?.name ?? security.name, attributes: base)
+        if let badge = BoardBadge.attachment(for: security.symbol, font: rowFont) {
+            title.append(NSAttributedString(string: " ", attributes: base))
+            title.append(badge)
+        }
         guard let quote, quote.hasPrice else {
             title.append(NSAttributedString(string: "\t--", attributes: base))
             return title

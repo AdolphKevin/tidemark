@@ -280,6 +280,7 @@ struct WatchlistView: View {
             List(model.results, id: \.symbol) { result in
                 HStack(spacing: 8) {
                     Text(result.name)
+                    boardBadge(result.symbol)
                     Text(result.symbol.uppercased())
                         .font(.system(.callout, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -309,6 +310,7 @@ struct WatchlistView: View {
             Image(systemName: "line.3.horizontal")
                 .foregroundStyle(.tertiary)
             Text(item.name)
+            boardBadge(item.symbol)
             Text(item.symbol.uppercased())
                 .font(.system(.callout, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -346,6 +348,15 @@ struct WatchlistView: View {
             .buttonStyle(.borderless)
         }
         .padding(.vertical, 2)
+    }
+
+    /// 创业板、科创板、北交所的标记，和下拉菜单里的是同一张图；主板和非股票不画。
+    @ViewBuilder
+    private func boardBadge(_ symbol: String) -> some View {
+        if let image = BoardBadge.image(for: symbol) {
+            Image(nsImage: image)
+                .accessibilityLabel(ListingBoard(symbol: symbol)?.title ?? "")
+        }
     }
 
     private func priceText(_ symbol: String) -> some View {

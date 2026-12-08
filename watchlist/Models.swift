@@ -23,6 +23,49 @@ public struct Security: Codable, Hashable, Sendable {
     public var hasPriceAlert: Bool { alertRise != nil || alertFall != nil }
 }
 
+/// A 股的上市板块，按代码判断。指数、ETF、LOF、B 股和其他代码没有板块。
+/// 下拉菜单和自选管理窗口只给创业板、科创板、北交所画标记，主板不画。
+public enum ListingBoard: String, Sendable, CaseIterable {
+    case main
+    case chiNext
+    case star
+    case beijing
+
+    public init?(symbol: String) {
+        let symbol = symbol.lowercased()
+        let code = symbol.dropFirst(2)
+        guard code.count == 6, code.allSatisfy(\.isASCII), code.allSatisfy(\.isNumber) else { return nil }
+        let head = String(code.prefix(3))
+        switch symbol.prefix(2) {
+        case "sh" where ["600", "601", "603", "605"].contains(head): self = .main
+        case "sh" where ["688", "689"].contains(head): self = .star          // sh588 是科创板 ETF，不在这里
+        case "sz" where ["000", "001", "002", "003"].contains(head): self = .main  // 002 原中小板，已并入主板
+        case "sz" where ["300", "301", "302"].contains(head): self = .chiNext
+        case "bj" where head != "899": self = .beijing                      // bj899 是北证指数
+        default: return nil
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .main: return "主板"
+        case .chiNext: return "创业板"
+        case .star: return "科创板"
+        case .beijing: return "北交所"
+        }
+    }
+
+    /// 标记上的字；主板不画标记。
+    public var mark: String? {
+        switch self {
+        case .main: return nil
+        case .chiNext: return "创"
+        case .star: return "科"
+        case .beijing: return "北"
+        }
+    }
+}
+
 /// 自选列表的排序。菜单栏按自选列表的顺序显示其中勾选了「显示在菜单栏」的几只。
 extension Array where Element == Security {
     /// 在菜单栏里左移（offset 为 -1）或右移（+1）一位：和菜单栏上相邻的那只交换位置，

@@ -22,6 +22,7 @@ let appSources = [
     "chart/StructureWindow.swift",
     "quotes/QuoteService.swift",
     "quotes/TdxClient.swift",
+    "watchlist/BoardBadge.swift",
     "watchlist/WatchlistWindow.swift",
 ]
 

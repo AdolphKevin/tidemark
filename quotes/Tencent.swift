@@ -101,9 +101,7 @@ public enum TencentSearch {
 
     static func kindLabel(_ type: String) -> String {
         switch type {
-        case "GP-A-KCB": return "科创板"
-        case "GP-A-CYB": return "创业板"
-        case let t where t.hasPrefix("GP"): return "股票"
+        case let t where t.hasPrefix("GP"): return "股票"  // 创业板、科创板由代码判断，画成标记
         case "ZS": return "指数"
         case "ETF": return "ETF"
         case "LOF": return "LOF"
