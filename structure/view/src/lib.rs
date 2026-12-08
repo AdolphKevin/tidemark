@@ -195,12 +195,20 @@ fn build_level(
             })
         })
         .collect();
-    let zones: Vec<_> = analysis.zones.iter().map(|zone| json!({
-        "start": time(zone.start_time), "end": time(zone.end_time), "low": zone.low, "high": zone.high,
-        "direction": match zone.evidence.direction {
-            PenZoneDirection::Up => "up", PenZoneDirection::Down => "down"
-        }
-    })).collect();
+    // 已成立的中枢在前，三笔核心已定、还在等同向出中枢笔的候选在后，标 forming。
+    let zones: Vec<_> = analysis
+        .zones
+        .iter()
+        .map(|zone| (zone, false))
+        .chain(analysis.forming_zones.iter().map(|zone| (zone, true)))
+        .map(|(zone, forming)| json!({
+            "start": time(zone.start_time), "end": time(zone.end_time), "low": zone.low, "high": zone.high,
+            "direction": match zone.evidence.direction {
+                PenZoneDirection::Up => "up", PenZoneDirection::Down => "down"
+            },
+            "forming": forming
+        }))
+        .collect();
     let ma = indicators::moving_averages(&bars);
     let macd = indicators::macd(&bars);
     Ok(json!({

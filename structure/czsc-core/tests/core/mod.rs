@@ -8,6 +8,7 @@ mod test_analyze_utils;
 mod test_core_parity;
 mod test_czsc_analyzer;
 mod test_czsc_frozen_daily;
+mod test_latest_structure;
 mod test_segments;
 
 enum FrozenBarIds {

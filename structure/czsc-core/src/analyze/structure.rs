@@ -514,8 +514,56 @@ impl PenZoneState {
     }
 }
 
-fn derive_pen_zones(bis: &[BI]) -> Vec<PenZone> {
-    PenZoneState::from_bis(bis).zones
+/// 已成立的中枢，以及还在等同向出中枢笔的候选（核心已由首组三笔固定）。候选按最新的笔展示，
+/// 后面的笔推翻时随重算重画（用户 2026-12-08）；后起的候选与更早候选的核心重叠，只算那个核心的
+/// 延伸（课程 07.3），不另列。
+fn derive_pen_zones(bis: &[BI]) -> (Vec<PenZone>, Vec<PenZone>) {
+    let PenZoneState { zones, candidates } = PenZoneState::from_bis(bis);
+    let mut forming = Vec::new();
+    let mut shown: Vec<(f64, f64)> = Vec::new();
+    for candidate in candidates {
+        if shown
+            .iter()
+            .any(|&(low, high)| candidate.low <= high && candidate.high >= low)
+        {
+            continue;
+        }
+        shown.push((candidate.low, candidate.high));
+        let first_three = candidate.evidence.first_three;
+        let component_end = candidate.component_end;
+        let now = pen_confirmation_time(&bis[component_end]);
+        forming.push(PenZone {
+            index: zones.len() + forming.len(),
+            component_start: first_three[0],
+            component_end,
+            start_time: bis[first_three[0]].start_dt(),
+            end_time: bis[component_end].end_dt(),
+            low: candidate.low,
+            high: candidate.high,
+            extensions: candidate.extensions,
+            evidence: PenZoneEvidence {
+                entry_component: candidate.evidence.entry_component,
+                entry_direction: candidate.evidence.entry_direction,
+                direction: candidate.evidence.direction,
+                first_three,
+                upper_points: candidate.evidence.upper_points,
+                lower_points: candidate.evidence.lower_points,
+                completion_component: component_end,
+                completion_time: now,
+                completion_basis: "awaiting_same_direction_exit".into(),
+            },
+            lifecycle: PenZoneLifecycle {
+                state: PenZoneLifecycleState::Forming,
+                termination_type: None,
+                departure_component: None,
+                retest_component: None,
+                confirmation_time: None,
+                third_point_attempts: vec![],
+                phase_transition: None,
+            },
+        });
+    }
+    (zones, forming)
 }
 
 /// Continue a private copy of the confirmed zone state; no hypothetical zone,
@@ -647,13 +695,14 @@ pub(crate) fn derive_expected_structure(
 pub fn derive_structure_analysis(bis: &[BI]) -> Result<StructureAnalysis, StructureError> {
     validate_bis(bis)?;
     let segments = derive_line_segments(bis)?;
-    let zones = derive_pen_zones(bis);
+    let (zones, forming_zones) = derive_pen_zones(bis);
     Ok(StructureAnalysis {
         algorithm_version: STRUCTURE_ALGORITHM_VERSION.to_string(),
         bis: bis.to_vec(),
         fractals: bis.iter().flat_map(|bi| bi.fxs.clone()).collect(),
         segments,
         zones,
+        forming_zones,
         expected_structure: Default::default(),
     })
 }

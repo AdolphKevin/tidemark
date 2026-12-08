@@ -8,7 +8,7 @@ use czsc_core::objects::direction::Direction;
 use czsc_core::objects::freq::Freq;
 use czsc_core::objects::fx::{FX, FXBuilder};
 use czsc_core::objects::mark::Mark;
-use czsc_core::objects::structure::{PenZoneDirection, ThirdPointState};
+use czsc_core::objects::structure::{PenZoneDirection, PenZoneLifecycleState, ThirdPointState};
 
 fn fractal(position: usize, mark: Mark, value: f64) -> FX {
     let (high, low) = if mark == Mark::G {
@@ -113,6 +113,42 @@ fn three_overlapping_pens_fix_the_core_and_a_same_direction_exit_forms_it() {
                 PenZoneDirection::Down
             }
         );
+    }
+}
+
+// User 2026-12-08 (Wangsu 30m MZ1): three overlapping pens without the exit yet are shown
+// as a forming candidate; it is not a formed zone. A later triple overlapping that core is
+// only its extension (course lesson 07.3) and is not listed again.
+#[test]
+fn three_overlapping_pens_without_an_exit_are_one_forming_candidate() {
+    for sign in [1.0, -1.0] {
+        let values: Vec<_> = [10.0, 16.0, 12.0, 15.0, 11.0, 14.5, 11.5]
+            .iter()
+            .map(|v| sign * v)
+            .collect();
+        let a = derive_structure_analysis(&connected(&values)).unwrap();
+        assert!(a.zones.is_empty());
+        assert_eq!(a.forming_zones.len(), 1);
+        let z = &a.forming_zones[0];
+        assert_eq!(z.lifecycle.state, PenZoneLifecycleState::Forming);
+        assert_eq!(z.evidence.first_three, [1, 2, 3]);
+        assert_eq!(z.component_end, 5);
+        assert_eq!(
+            (z.low, z.high),
+            if sign > 0.0 {
+                (12.0, 15.0)
+            } else {
+                (-15.0, -12.0)
+            }
+        );
+
+        let exited: Vec<_> = [10.0, 16.0, 12.0, 15.0, 11.0, 17.0]
+            .iter()
+            .map(|v| sign * v)
+            .collect();
+        let formed = derive_structure_analysis(&connected(&exited)).unwrap();
+        assert_eq!(formed.zones.len(), 1);
+        assert!(formed.forming_zones.is_empty());
     }
 }
 

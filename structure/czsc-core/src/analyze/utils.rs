@@ -464,8 +464,23 @@ fn push_strict_fractal(
 
     let last = *endpoints.last().expect("strict pen has an endpoint");
     if indexed[last].0.mark != indexed[current].0.mark {
-        // 已成立的反向笔保留（课程 04.2）：新极值只能从末笔终点接一笔。
-        if strict_pair_is_valid(bars, &indexed[last], &indexed[current], distance) {
+        // 已成立的反向笔保留（课程 04.2）：新极值只能从末笔终点接一笔。反向运动已越过末笔起点时，
+        // 去包含后 4 根就按强转在分型确认时成笔，不等价格回到末笔终点之外（用户 2026-12-08，网宿科技
+        // 5 分 17.44→16.50）。
+        let crosses_start = endpoints
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|&start| beyond(&indexed[current].0, &indexed[start].0));
+        if strict_pair_is_valid(bars, &indexed[last], &indexed[current], distance)
+            || (crosses_start
+                && strict_pair_is_valid(
+                    bars,
+                    &indexed[last],
+                    &indexed[current],
+                    STRONG_REVERSAL_DISTANCE,
+                ))
+        {
             endpoints.push(current);
         }
         return None;
@@ -697,6 +712,60 @@ impl StrictState {
             free,
             confirmed_at_by_pen,
         };
+    }
+
+    /// 最新结构的笔（用户 2026-12-08：按最新结构展示，后面的 K 线推翻时随重算重画）。最后一根合并
+    /// K 线没有右侧 K 线，分型还没确认；它高过（低过）前一根时按分型推一次端点：末笔终点被它越过就
+    /// 延伸过去，反向够长就接出新笔，越过末笔起点就按强转或笔破坏处理。只用于展示，状态不变。
+    pub fn latest_bis(&self, min_bi_len: usize, now: DateTime<Utc>) -> Vec<BI> {
+        let mut state = self.clone();
+        let count = state.merged.len();
+        if count >= 2 {
+            let (previous, last) = (&state.merged[count - 2], &state.merged[count - 1]);
+            // 相邻合并 K 线没有包含关系：要么整体更高，要么整体更低。
+            let rising = last.high > previous.high;
+            let gap = last.high.abs().max(1.0) * 1e-9;
+            let mut confirm = last.clone();
+            confirm.elements = vec![];
+            if rising {
+                confirm.high = last.high - gap;
+                confirm.low = raw_low(last) - gap;
+            } else {
+                confirm.low = last.low + gap;
+                confirm.high = raw_high(last) + gap;
+            }
+            confirm.open = confirm.low;
+            confirm.close = confirm.high;
+            state.merged.push(confirm);
+            for fx in strict_fxs(
+                &state.merged[count - 2],
+                &state.merged[count - 1],
+                &state.merged[count],
+            ) {
+                let rewrite_from = push_strict_fractal(
+                    &state.merged,
+                    &mut state.indexed,
+                    &mut state.endpoints,
+                    &mut state.free,
+                    fx,
+                    count - 1,
+                    min_bi_len,
+                );
+                sync_confirmations(
+                    &mut state.confirmed_at_by_pen,
+                    rewrite_from,
+                    state.endpoints.len().saturating_sub(1),
+                    now,
+                );
+            }
+            // 确认用的那根 K 线只参与判断，不进笔的 K 线。
+            let mut bis = state.bis(min_bi_len);
+            for bi in &mut bis {
+                bi.bars.retain(|bar| !bar.elements.is_empty());
+            }
+            return bis;
+        }
+        state.bis(min_bi_len)
     }
 
     pub fn bis(&self, min_bi_len: usize) -> Vec<BI> {

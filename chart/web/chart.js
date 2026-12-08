@@ -178,7 +178,7 @@
   function drawBelow(ctx) {
     const lv = level();
     if (!lv) return;
-    if (state.showStructure) for (const z of lv.zones) rect(ctx, z, C.zoneFill, C.zoneLine, false);
+    if (state.showStructure) for (const z of lv.zones) rect(ctx, z, C.zoneFill, C.zoneLine, !!z.forming);
     for (const z of currentDrawings().zones) rect(ctx, z, C.userFill, C.user, true);
     if (state.draft && state.draft.kind === "zone" && state.draft.b) rect(ctx, zoneFromDraft(state.draft), C.userFill, C.user, true);
   }
@@ -303,7 +303,8 @@
   function renderMeta() {
     const lv = level();
     const adj = lv.adjustment === "qfq" ? "前复权" : "未复权";
-    $("meta").textContent = `${adj} · 计算于 ${state.payload.computed_at || "—"}`;
+    const forming = (lv.zones || []).some(z => z.forming) ? " · 虚线框是中枢候选：三笔重叠，等同向出中枢" : "";
+    $("meta").textContent = `${adj} · 计算于 ${state.payload.computed_at || "—"}${forming}`;
   }
 
   function renderLegend(i) {

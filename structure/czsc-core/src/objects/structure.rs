@@ -139,6 +139,8 @@ impl PenZoneDirection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PenZoneLifecycleState {
+    /// 进入笔和首组三笔已定、核心固定，还没有同向的出中枢笔（用户 2026-12-08：按最新结构展示）。
+    Forming,
     Active,
     Terminated,
 }
@@ -146,6 +148,7 @@ pub enum PenZoneLifecycleState {
 impl PenZoneLifecycleState {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Forming => "forming",
             Self::Active => "active",
             Self::Terminated => "terminated",
         }
@@ -289,6 +292,9 @@ pub struct StructureAnalysis {
     pub fractals: Vec<super::fx::FX>,
     pub segments: SegmentAnalysis,
     pub zones: Vec<PenZone>,
+    /// 三笔核心已定、还没有同向出中枢笔的候选（生命周期为 forming），按最新的笔展示。
+    #[serde(default)]
+    pub forming_zones: Vec<PenZone>,
     #[serde(default)]
     pub expected_structure: ExpectedStructure,
 }
