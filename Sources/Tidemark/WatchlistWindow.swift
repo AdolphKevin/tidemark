@@ -31,10 +31,13 @@ final class WatchlistModel: ObservableObject {
     @Published private(set) var items: [Security] = []
     @Published private(set) var alertPrefs: AlertPreferences
     @Published private(set) var notificationsDenied = false
+    /// 每取到一轮行情加一，让列表里的现价和涨跌跟着刷新。
+    @Published private(set) var quotesVersion = 0
 
     private let service: QuoteService
     private let load: () -> [Security]
     private let quote: (String) -> Quote?
+    private let tint: (Direction) -> NSColor?
     private let save: (_ list: [Security], _ refetch: Bool) -> Void
     private let alerts: AlertSettingsAccess
     private var task: Task<Void, Never>?
@@ -42,11 +45,13 @@ final class WatchlistModel: ObservableObject {
     init(service: QuoteService,
          load: @escaping () -> [Security],
          quote: @escaping (String) -> Quote?,
+         tint: @escaping (Direction) -> NSColor?,
          save: @escaping (_ list: [Security], _ refetch: Bool) -> Void,
          alerts: AlertSettingsAccess) {
         self.service = service
         self.load = load
         self.quote = quote
+        self.tint = tint
         self.save = save
         self.alerts = alerts
         self.items = load()
@@ -89,6 +94,16 @@ final class WatchlistModel: ObservableObject {
     }
 
     // MARK: 自选
+
+    func quotesChanged() {
+        quotesVersion += 1
+    }
+
+    /// 列表里显示的现价和涨跌幅，没取到时为「--」；颜色和下拉菜单一致，nil 表示不着色。
+    func priceLine(_ symbol: String) -> (text: String, color: NSColor?) {
+        let quote = quote(symbol)
+        return (TickerFormat.priceAndPercent(quote), tint(quote?.direction ?? .flat))
+    }
 
     /// 最近一次取到的现价；停牌、未取到时为 nil。
     func currentPrice(_ symbol: String) -> Double? {
@@ -217,7 +232,7 @@ struct WatchlistView: View {
             AlertSettingsSection(model: model)
         }
         .padding(14)
-        .frame(width: 520, height: 680)
+        .frame(width: 580, height: 680)
         .onAppear { searchFocused = true }
     }
 
@@ -265,6 +280,7 @@ struct WatchlistView: View {
                 .font(.system(.callout, design: .monospaced))
                 .foregroundStyle(.secondary)
             Spacer()
+            priceText(item.symbol)
             if let summary = alertSummary(item) {
                 Text(summary)
                     .font(.system(.caption, design: .monospaced))
@@ -299,6 +315,13 @@ struct WatchlistView: View {
             .help("从自选中删除")
         }
         .padding(.vertical, 2)
+    }
+
+    private func priceText(_ symbol: String) -> some View {
+        let line = model.priceLine(symbol)
+        return Text(line.text)
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(line.color.map { Color(nsColor: $0) } ?? .primary)
     }
 }
 
@@ -485,7 +508,7 @@ final class WatchlistWindowController: NSWindowController {
         window.title = "自选管理"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 520, height: 680))
+        window.setContentSize(NSSize(width: 580, height: 680))
         super.init(window: window)
     }
 

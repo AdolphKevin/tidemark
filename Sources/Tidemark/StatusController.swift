@@ -118,6 +118,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         }
         renderBar()
         updateMenu()
+        watchlistWindow?.model.quotesChanged()
     }
 
     /// 用这一轮新报价判断到价提醒和异动提醒；触发过的到价提醒从自选里清除。
@@ -431,6 +432,7 @@ final class StatusController: NSObject, NSMenuDelegate {
                 service: service,
                 load: { [weak self] in self?.settings.watchlist ?? [] },
                 quote: { [weak self] symbol in self?.quotes[symbol] },
+                tint: { [weak self] direction in self?.color(for: direction) },
                 save: { [weak self] list, refetch in self?.saveWatchlist(list, refetch: refetch) },
                 alerts: alerts)
             watchlistWindow = WatchlistWindowController(model: model)
