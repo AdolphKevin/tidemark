@@ -1,4 +1,4 @@
-// 潮痕结构窗口：K 线、均线、成交量、MACD、笔、线段、中枢，以及手画结构与导出。分型不在图上标出。
+// 潮痕结构窗口：K 线、均线、成交量、MACD、笔、线段、中枢，以及手画结构、选中调整与导出。分型不在图上标出。
 // 数据由 TidemarkChart.load(payload) 注入（tidemark/structure-view v1）；不在 tidemark 里（直接用浏览器打开）时读 sample/payload.js。
 // 与 Swift 的消息：window.webkit.messageHandlers.tidemark.postMessage({type: "ready" | "recompute" | "export", ...})。
 (() => {
@@ -26,7 +26,18 @@
     zoneLine: "rgba(94,141,199,0.60)",
     user: "#45c4c9",
     userFill: "rgba(69,196,201,0.08)",
+    guide: "rgba(69,196,201,0.7)",
   };
+  // 手画中枢的涨跌标记：比 K 线的暗红暗绿亮一档，框在 K 线上也认得出
+  const MARK = {
+    up: { label: "上涨", solid: "#d9776c", line: "rgba(217,119,108,0.95)", fill: "rgba(217,119,108,0.10)" },
+    down: { label: "下跌", solid: "#5fae7e", line: "rgba(95,174,126,0.95)", fill: "rgba(95,174,126,0.10)" },
+  };
+  const KINDS = { pen: "pens", segment: "segments", zone: "zones" };
+  const PREFIX = { pen: "MB", segment: "ML", zone: "MZ" };
+  const HIT = 6;           // 点中图形的容差（像素）
+  const MAGNET = 7;        // 画中枢时离 K 线高低点这么近就吸附
+  const HISTORY_LIMIT = 300;
 
   const $ = id => document.getElementById(id);
   const bridge = () => window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tidemark;
@@ -38,7 +49,12 @@
     showMA: true,
     showStructure: true,
     tool: "view",
-    draft: null,
+    draft: null,      // 正在画的图：{kind, a, b}
+    snap: null,       // 吸附位置：{i, value, side}，i 或 value 为 null 时只画一条指引线
+    selected: null,   // 选中的手画图：{kind, id}
+    drag: null,       // 正在拖的部位
+    mouse: null,      // 光标在图表里的位置
+    hover: null,      // 光标所在的 K 线
     drawings: {},
     bars: [],
     index: new Map(),
@@ -62,6 +78,7 @@
 
   // ---------- 格式 ----------
   const price = v => (v == null || !Number.isFinite(v) ? "—" : v.toFixed(state.precision));
+  const roundPrice = v => Number(v.toFixed(state.precision));
   function volume(v) {
     if (!Number.isFinite(v)) return "—";
     if (v >= 1e8) return `${(v / 1e8).toFixed(2)}亿`;
@@ -75,6 +92,8 @@
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
       `${sign}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
   }
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const clone = x => JSON.parse(JSON.stringify(x));
 
   // ---------- 图表 ----------
   const container = $("chart");
@@ -141,74 +160,244 @@
   panes[1].setStretchFactor(14);
   panes[2].setStretchFactor(22);
 
-  // ---------- 结构与手画图层（画在主图上） ----------
+  // ---------- 坐标 ----------
   const xOf = i => chart.timeScale().logicalToCoordinate(i);
   const yOf = p => candles.priceToCoordinate(p);
   const idxOf = t => state.index.get(t);
+  const plotWidth = () => chart.timeScale().width();
+  const mainHeight = () => chart.panes()[0].getHeight();
+  const inMain = p => Boolean(p) && p.x >= 0 && p.x <= plotWidth() && p.y >= 0 && p.y <= mainHeight();
 
-  function strokePath(ctx, a, b, color, width, dashed) {
-    const ia = idxOf(a.t), ib = idxOf(b.t);
-    if (ia == null || ib == null) return;
-    const x1 = xOf(ia), x2 = xOf(ib), y1 = yOf(a.price), y2 = yOf(b.price);
-    if ([x1, x2, y1, y2].some(v => v == null)) return;
+  function lineXY(item) {
+    const [a, b] = item.points;
+    const ia = idxOf(a.time), ib = idxOf(b.time);
+    if (ia == null || ib == null) return null;
+    const g = { x1: xOf(ia), y1: yOf(a.value), x2: xOf(ib), y2: yOf(b.value) };
+    return Object.values(g).some(v => v == null) ? null : g;
+  }
+
+  // 中枢框：左右是起止 K 线的中线，上下是高低价
+  function zoneXY(z) {
+    const ia = idxOf(z.start), ib = idxOf(z.end);
+    if (ia == null || ib == null) return null;
+    const x1 = xOf(ia), x2 = xOf(ib), y1 = yOf(z.high), y2 = yOf(z.low);
+    if ([x1, x2, y1, y2].some(v => v == null)) return null;
+    return { l: Math.min(x1, x2), r: Math.max(x1, x2), t: Math.min(y1, y2), b: Math.max(y1, y2) };
+  }
+
+  // ---------- 吸附 ----------
+  // 笔、段：光标在 K 线中点以上吸附高点，以下吸附低点。中枢：离高点或低点不到 MAGNET 像素时吸附，否则取光标价。
+  function snapAt(x, y, mode) {
+    const n = state.bars.length;
+    const logical = chart.timeScale().coordinateToLogical(x);
+    const cursor = candles.coordinateToPrice(y);
+    if (!n || logical == null || cursor == null) return null;
+    const i = clamp(Math.round(logical), 0, n - 1);
+    const bar = state.bars[i];
+    if (mode === "bar") {
+      const high = cursor >= (bar.high + bar.low) / 2;
+      return { i, value: roundPrice(high ? bar.high : bar.low), side: high ? "high" : "low" };
+    }
+    const yh = yOf(bar.high), yl = yOf(bar.low);
+    if (yh != null && Math.abs(y - yh) <= MAGNET) return { i, value: roundPrice(bar.high), side: "high" };
+    if (yl != null && Math.abs(y - yl) <= MAGNET) return { i, value: roundPrice(bar.low), side: "low" };
+    return { i, value: roundPrice(cursor), side: null };
+  }
+  const snapMode = kind => (kind === "zone" ? "free" : "bar");
+  const pointOf = s => ({ time: state.bars[s.i].t, value: s.value });
+
+  // ---------- 结构与手画图层（画在主图上） ----------
+  function strokeLine(ctx, g, color, width, dashed) {
+    if (!g) return;
     ctx.beginPath();
     ctx.setLineDash(dashed ? [5, 4] : []);
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
+    ctx.moveTo(g.x1, g.y1);
+    ctx.lineTo(g.x2, g.y2);
+    ctx.stroke();
+  }
+  const systemLine = (a, b) => lineXY({ points: [{ time: a.t, value: a.price }, { time: b.t, value: b.price }] });
+
+  function box(ctx, g, fill, line, dashed, width = 1) {
+    if (!g) return;
+    ctx.setLineDash(dashed ? [5, 4] : []);
+    ctx.fillStyle = fill;
+    ctx.fillRect(g.l, g.t, g.r - g.l, g.b - g.t);
+    ctx.strokeStyle = line;
+    ctx.lineWidth = width;
+    ctx.strokeRect(g.l + 0.5, g.t + 0.5, g.r - g.l, g.b - g.t);
+  }
+
+  function pill(ctx, text, left, top, color) {
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    const w = ctx.measureText(text).width + 10, h = 16;
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(23,24,26,0.9)";
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(left, top, w, h, 3); else ctx.rect(left, top, w, h);
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, left + 5, top + h / 2 + 0.5);
+    return w;
+  }
+  function pillWidth(ctx, text) {
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    return ctx.measureText(text).width + 10;
+  }
+
+  function dot(ctx, x, y, color) {
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = C.bg;
     ctx.stroke();
   }
 
-  function rect(ctx, zone, fill, line, dashed) {
-    const ia = idxOf(zone.start), ib = idxOf(zone.end);
-    if (ia == null || ib == null) return;
-    const x1 = xOf(ia), x2 = xOf(ib), y1 = yOf(zone.high), y2 = yOf(zone.low);
-    if ([x1, x2, y1, y2].some(v => v == null)) return;
-    ctx.setLineDash(dashed ? [5, 4] : []);
-    ctx.fillStyle = fill;
-    ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
-    ctx.strokeStyle = line;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x1 + 0.5, y1 + 0.5, x2 - x1, y2 - y1);
+  function handle(ctx, x, y, color, square) {
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    if (square) ctx.rect(x - 3.5, y - 3.5, 7, 7); else ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = C.bg;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = color;
+    ctx.stroke();
   }
 
+  const zoneColors = z => (z.direction && MARK[z.direction]) || { solid: C.user, line: C.user, fill: C.userFill };
   function level() { return state.payload && state.payload.levels[state.level]; }
 
   function drawBelow(ctx) {
     const lv = level();
     if (!lv) return;
-    if (state.showStructure) for (const z of lv.zones) rect(ctx, z, C.zoneFill, C.zoneLine, !!z.forming);
-    for (const z of currentDrawings().zones) rect(ctx, z, C.userFill, C.user, true);
-    if (state.draft && state.draft.kind === "zone" && state.draft.b) rect(ctx, zoneFromDraft(state.draft), C.userFill, C.user, true);
+    if (state.showStructure) for (const z of lv.zones) box(ctx, zoneXY(z), C.zoneFill, C.zoneLine, !!z.forming);
+    for (const z of currentDrawings().zones) {
+      const c = zoneColors(z);
+      box(ctx, zoneXY(z), c.fill, c.line, true, isSelected("zone", z.id) ? 1.6 : 1);
+    }
+    const d = state.draft;
+    if (d && d.kind === "zone" && d.b) box(ctx, zoneXY(zoneFromDraft(d)), C.userFill, C.user, true);
   }
 
-  function drawAbove(ctx) {
+  function drawAbove(ctx, size) {
     const lv = level();
     if (!lv) return;
     if (state.showStructure) {
-      for (const p of lv.pens) strokePath(ctx, p.from, p.to, C.pen, 1.3, false);
-      for (const s of lv.segments) strokePath(ctx, s.from, s.to, C.segment, 2.2, !s.completed);
+      for (const p of lv.pens) strokeLine(ctx, systemLine(p.from, p.to), C.pen, 1.3, false);
+      for (const s of lv.segments) strokeLine(ctx, systemLine(s.from, s.to), C.segment, 2.2, !s.completed);
     }
     const mine = currentDrawings();
-    for (const p of mine.pens) strokePath(ctx, toPath(p.points[0]), toPath(p.points[1]), C.user, 1.6, true);
-    for (const s of mine.segments) strokePath(ctx, toPath(s.points[0]), toPath(s.points[1]), C.user, 2.6, true);
+    for (const p of mine.pens) strokeLine(ctx, lineXY(p), C.user, isSelected("pen", p.id) ? 2.2 : 1.6, true);
+    for (const s of mine.segments) strokeLine(ctx, lineXY(s), C.user, isSelected("segment", s.id) ? 3.2 : 2.6, true);
+    for (const z of mine.zones) {
+      if (!z.direction || !MARK[z.direction]) continue;
+      const g = zoneXY(z);
+      if (g) pill(ctx, MARK[z.direction].label, g.l + 4, g.b - g.t >= 22 ? g.t + 4 : g.t - 20, MARK[z.direction].solid);
+    }
     const d = state.draft;
-    if (d && d.kind !== "zone" && d.b) strokePath(ctx, toPath(d.a), toPath(d.b), C.user, d.kind === "segment" ? 2.6 : 1.6, true);
+    if (d) {
+      if (d.kind !== "zone" && d.b) strokeLine(ctx, lineXY({ points: [d.a, d.b] }), C.user, d.kind === "segment" ? 2.6 : 1.6, true);
+      const ia = idxOf(d.a.time), x = ia == null ? null : xOf(ia), y = yOf(d.a.value);
+      if (x != null && y != null) dot(ctx, x, y, C.user);
+    }
+    drawHandles(ctx);
+    drawGuides(ctx, size);
+    placeSelectionBar();
   }
 
-  const toPath = point => ({ t: point.time, price: point.value });
+  function drawHandles(ctx) {
+    const sel = selectedItem();
+    if (!sel || state.tool !== "view") return;
+    if (sel.kind === "zone") {
+      const g = zoneXY(sel.item);
+      if (!g) return;
+      const color = zoneColors(sel.item).solid;
+      const mx = (g.l + g.r) / 2, my = (g.t + g.b) / 2;
+      for (const [x, y] of [[g.l, g.t], [mx, g.t], [g.r, g.t], [g.r, my], [g.r, g.b], [mx, g.b], [g.l, g.b], [g.l, my]]) handle(ctx, x, y, color, true);
+      return;
+    }
+    const g = lineXY(sel.item);
+    if (!g) return;
+    handle(ctx, g.x1, g.y1, C.user, false);
+    handle(ctx, g.x2, g.y2, C.user, false);
+  }
+
+  // 吸附指引：竖虚线标 K 线，横虚线标价格，交点画圆点并写明吸附到高点、低点还是光标价
+  function drawGuides(ctx, size) {
+    const s = state.snap;
+    if (!s) return;
+    const x = s.i == null ? null : xOf(s.i);
+    const y = s.value == null ? null : yOf(s.value);
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = C.guide;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (x != null) { ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, size.height); }
+    if (y != null) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(size.width, Math.round(y) + 0.5); }
+    ctx.stroke();
+    if (x != null && y != null) {
+      dot(ctx, x, y, C.user);
+      const text = s.side ? `${s.side === "high" ? "高" : "低"} ${price(s.value)}` : price(s.value);
+      const w = pillWidth(ctx, text);
+      const left = x - 8 - w >= 2 ? x - 8 - w : x + 8;
+      pill(ctx, text, left, s.side === "low" ? y + 6 : y - 22, C.user);
+    }
+    ctx.restore();
+  }
+
+  // 选中的图形在价格轴上标出关键价，吸附价也标在轴上
+  function axisLabel(value, color) {
+    return {
+      coordinate: () => yOf(value) ?? -100,
+      text: () => price(value),
+      textColor: () => "#101113",
+      backColor: () => color,
+      visible: () => yOf(value) != null,
+      tickVisible: () => true,
+    };
+  }
+
+  const CURSORS = {
+    a: "move", b: "move", body: "move",
+    n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize",
+    nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize",
+  };
 
   const overlay = {
     _request: null,
     _views: [
       { zOrder: () => "bottom", renderer: () => ({ draw: target => target.useMediaCoordinateSpace(({ context }) => drawBelow(context)) }) },
-      { zOrder: () => "top", renderer: () => ({ draw: target => target.useMediaCoordinateSpace(({ context }) => drawAbove(context)) }) },
+      { zOrder: () => "top", renderer: () => ({ draw: target => target.useMediaCoordinateSpace(({ context, mediaSize }) => drawAbove(context, mediaSize)) }) },
     ],
     attached({ requestUpdate }) { this._request = requestUpdate; },
     detached() { this._request = null; },
     updateAllViews() {},
     paneViews() { return this._views; },
+    priceAxisViews() {
+      const labels = [];
+      const sel = state.tool === "view" ? selectedItem() : null;
+      if (sel && sel.kind === "zone") labels.push(axisLabel(sel.item.high, zoneColors(sel.item).solid), axisLabel(sel.item.low, zoneColors(sel.item).solid));
+      else if (sel) for (const p of sel.item.points) labels.push(axisLabel(p.value, C.user));
+      if (state.snap && state.snap.value != null) labels.push(axisLabel(state.snap.value, C.user));
+      return labels;
+    },
+    // 只用来换光标样式：选中前是手指，选中后按部位显示移动或拉伸
+    hitTest(x, y) {
+      if (state.drag) return { cursorStyle: CURSORS[state.drag.part], externalId: "drag", zOrder: "top" };
+      if (state.tool !== "view") return null;
+      const hit = hitDrawing(x, y);
+      if (!hit) return null;
+      return { cursorStyle: isSelected(hit.kind, hit.id) ? CURSORS[hit.part] : "pointer", externalId: `${hit.kind}:${hit.id}`, zOrder: "top" };
+    },
     refresh() { if (this._request) this._request(); },
   };
   candles.attachPrimitive(overlay);
@@ -237,6 +426,9 @@
     if (!lv) return;
     state.level = key;
     state.draft = null;
+    state.snap = null;
+    state.selected = null;
+    state.drag = null;
     state.bars = lv.bars.map(([t, open, high, low, close, vol]) => ({ t, time: toEpoch(t), open, high, low, close, vol }));
     state.index = new Map(state.bars.map((b, i) => [b.t, i]));
 
@@ -261,7 +453,10 @@
     for (const btn of $("levels").children) btn.setAttribute("aria-selected", String(btn.dataset.level === key));
     renderMeta();
     renderLegend(n - 1);
+    renderInfo();
     renderCount();
+    renderHint();
+    renderSelectionBar();
     overlay.refresh();
   }
 
@@ -307,24 +502,38 @@
     $("meta").textContent = `${adj} · 计算于 ${state.payload.computed_at || "—"}${forming}`;
   }
 
+  // 左上角只留均线的数值，兼作均线颜色的图例
   function renderLegend(i) {
-    const b = state.bars[i];
-    if (!b) { $("legend").textContent = ""; return; }
-    const prev = state.bars[i - 1];
-    const change = prev ? b.close / prev.close - 1 : null;
-    const dir = b.close >= b.open ? "up" : "down";
     const lv = level();
-    const maRow = state.showMA
-      ? `<div class="row">${MA_PERIODS.map(n => `<span class="ma${n}">MA${n} ${price(lv.ma && lv.ma[n] ? lv.ma[n][i] : null)}</span>`).join("")}</div>`
-      : "";
-    $("legend").innerHTML =
-      `<div class="row"><span class="t">${b.t}</span>` +
-      `<span><b>开</b><span class="${dir}">${price(b.open)}</span></span>` +
-      `<span><b>高</b><span class="${dir}">${price(b.high)}</span></span>` +
-      `<span><b>低</b><span class="${dir}">${price(b.low)}</span></span>` +
-      `<span><b>收</b><span class="${dir}">${price(b.close)}</span></span>` +
-      (change == null ? "" : `<span class="${change >= 0 ? "up" : "down"}">${pct(change)}</span>`) +
-      `<span><b>量</b>${volume(b.vol)}</span></div>` + maRow;
+    if (!state.showMA || !lv || !state.bars[i]) { $("legend").textContent = ""; return; }
+    $("legend").innerHTML = `<div class="row">${MA_PERIODS.map(n => `<span class="ma${n}">MA${n} ${price(lv.ma && lv.ma[n] ? lv.ma[n][i] : null)}</span>`).join("")}</div>`;
+  }
+
+  // 光标旁的单根 K 线信息：开高低收按昨收着色，涨跌幅、振幅都以上一根的收盘价为基准
+  function renderInfo() {
+    const el = $("info");
+    const i = state.hover, m = state.mouse;
+    const b = i == null ? null : state.bars[i];
+    if (!b || !m) { el.classList.remove("show"); return; }
+    const prev = state.bars[i - 1];
+    const base = prev ? prev.close : null;
+    const tone = v => (base == null || v === base ? "" : v > base ? "up" : "down");
+    const rows = [
+      ["开", price(b.open), tone(b.open)],
+      ["高", price(b.high), tone(b.high)],
+      ["低", price(b.low), tone(b.low)],
+      ["收", price(b.close), tone(b.close)],
+      ["涨跌幅", base ? pct(b.close / base - 1) : "—", tone(b.close)],
+      ["振幅", base ? `${((b.high - b.low) / base * 100).toFixed(2)}%` : "—", ""],
+      ["量", volume(b.vol), ""],
+    ];
+    el.innerHTML = `<div class="t">${b.t}</div><dl>${rows.map(([k, v, c]) => `<dt>${k}</dt><dd class="${c}">${v}</dd>`).join("")}</dl>`;
+    el.classList.add("show");
+    const gap = 16, w = el.offsetWidth, h = el.offsetHeight;
+    let x = m.x + gap, y = m.y + gap;
+    if (x + w > plotWidth() - 4) x = m.x - gap - w;
+    if (y + h > container.clientHeight - 4) y = m.y - gap - h;
+    el.style.transform = `translate(${Math.round(Math.max(4, x))}px, ${Math.round(Math.max(4, y))}px)`;
   }
 
   // ---------- 显示开关：Tab 切均线，Caps Lock 灯灭显示结构、灯亮隐藏 ----------
@@ -354,50 +563,67 @@
     }
     if (e.key === "CapsLock") { syncCapsLock(e); return; }
     syncCapsLock(e);
-    if (e.key === "Escape") { setTool("view"); return; }
+    if (e.key === "Escape") {
+      if (state.drag) cancelDrag();
+      else if (state.selected) select(null);
+      else setTool("view");
+      return;
+    }
+    if ((e.key === "Delete" || e.key === "Backspace") && state.selected && !state.drag) { e.preventDefault(); deleteSelected(); return; }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
   });
   document.addEventListener("keyup", e => { if (e.key === "CapsLock") syncCapsLock(e); });
   document.addEventListener("mousemove", syncCapsLock, { passive: true });
   document.addEventListener("mousedown", syncCapsLock, { passive: true });
 
-  // ---------- 十字线与图例 ----------
+  // ---------- 十字线、光标信息与吸附 ----------
   chart.subscribeCrosshairMove(param => {
     const i = param.logical == null ? null : Math.round(param.logical);
-    state.hover = i != null && i >= 0 && i < state.bars.length ? i : null;
+    state.hover = param.point && i != null && i >= 0 && i < state.bars.length ? i : null;
     renderLegend(state.hover ?? state.bars.length - 1);
-    if (state.draft && param.point && param.paneIndex === 0) {
-      state.draft.b = pointAt(param);
+    renderInfo();
+    if (state.tool !== "view" && !state.drag) {
+      state.snap = inMain(state.mouse) ? snapAt(state.mouse.x, state.mouse.y, snapMode(state.tool)) : null;
+      if (state.draft && state.snap) state.draft.b = pointOf(state.snap);
       overlay.refresh();
     }
   });
 
+  // 画图、拖动时十字线的横线换成吸附指引，竖线只留时间标签
+  function setGuideMode(on) {
+    chart.applyOptions({ crosshair: { horzLine: { visible: !on, labelVisible: !on }, vertLine: { visible: !on, labelVisible: true } } });
+  }
+
   // ---------- 画图 ----------
   const HINTS = {
-    pen: "画笔：点起点，再点终点（吸附到 K 线高低点）· Esc 取消",
-    segment: "画线段：点起点，再点终点（吸附到 K 线高低点）· Esc 取消",
-    zone: "画中枢：点一个角，再点对角 · Esc 取消",
+    pen: "画笔：点起点，再点终点，端点吸附到虚线标出的 K 线高点或低点 · 画好后回到 ↖ 点选可调整 · Esc 退出",
+    segment: "画线段：点起点，再点终点，端点吸附到虚线标出的 K 线高点或低点 · 画好后回到 ↖ 点选可调整 · Esc 退出",
+    zone: "画中枢：点一个角，再点对角，靠近 K 线高低点时吸附 · 画好后回到 ↖ 点选，可调整、标上涨或下跌 · Esc 退出",
+    line: "拖端点改位置，端点吸附到 K 线高低点 · 拖线身整体平移 · Delete 删除 · Esc 取消选中",
+    zoneSelected: "拖边或角改范围，拖框内整体平移 · 上方按钮标上涨或下跌 · Delete 删除 · Esc 取消选中",
   };
+
+  function renderHint() {
+    let text = state.tool === "view" ? "" : HINTS[state.tool];
+    const sel = state.tool === "view" ? selectedItem() : null;
+    if (sel) text = sel.kind === "zone" ? HINTS.zoneSelected : HINTS.line;
+    $("hint").textContent = text || "";
+    $("hint").classList.toggle("show", Boolean(text));
+  }
 
   function setTool(tool) {
     state.tool = tool;
     state.draft = null;
+    state.snap = null;
+    if (tool !== "view") state.selected = null;
     for (const btn of document.querySelectorAll("[data-tool]")) btn.classList.toggle("active", btn.dataset.tool === tool);
     const drawing = tool !== "view";
     container.classList.toggle("drawing", drawing);
     chart.applyOptions({ handleScroll: { pressedMouseMove: !drawing } });
-    $("hint").textContent = HINTS[tool] || "";
-    $("hint").classList.toggle("show", drawing);
+    setGuideMode(drawing);
+    renderHint();
+    renderSelectionBar();
     overlay.refresh();
-  }
-
-  function pointAt(param) {
-    const i = Math.max(0, Math.min(state.bars.length - 1, Math.round(param.logical)));
-    const bar = state.bars[i];
-    const cursor = candles.coordinateToPrice(param.point.y);
-    const snapToBar = state.tool === "pen" || state.tool === "segment";
-    const value = snapToBar ? (cursor >= (bar.high + bar.low) / 2 ? bar.high : bar.low) : cursor;
-    return { time: bar.t, value: Number(value.toFixed(state.precision)) };
   }
 
   function zoneFromDraft(d) {
@@ -406,9 +632,11 @@
     return { start, end, low: Math.min(d.a.value, d.b.value), high: Math.max(d.a.value, d.b.value) };
   }
 
-  function handleDrawClick(param) {
-    if (state.tool === "view" || !param.point || param.paneIndex !== 0 || param.logical == null) return;
-    const point = pointAt(param);
+  function handleDrawClick(p) {
+    if (state.tool === "view" || !inMain(p)) return;
+    const s = snapAt(p.x, p.y, snapMode(state.tool));
+    if (!s) return;
+    const point = pointOf(s);
     if (!state.draft) {
       state.draft = { kind: state.tool, a: point, b: null };
       overlay.refresh();
@@ -417,52 +645,326 @@
     const d = { ...state.draft, b: point };
     state.draft = null;
     if (d.a.time === d.b.time && d.kind !== "zone") { overlay.refresh(); return; }
-    const mine = currentDrawings();
     const now = localStamp();
-    if (d.kind === "pen") mine.pens.push({ id: nextId("MB", mine.pens), points: [d.a, d.b], created_at: now });
-    if (d.kind === "segment") mine.segments.push({ id: nextId("ML", mine.segments), points: [d.a, d.b], created_at: now });
-    if (d.kind === "zone") mine.zones.push({ id: nextId("MZ", mine.zones), ...zoneFromDraft(d), created_at: now });
-    mine.history.push(d.kind);
+    const id = nextId(d.kind);
+    const item = d.kind === "zone" ? { id, ...zoneFromDraft(d), created_at: now } : { id, points: [d.a, d.b], created_at: now };
+    listOf(d.kind).push(item);
+    pushHistory({ op: "add", kind: d.kind, id });
     saveDrawings();
     renderCount();
     overlay.refresh();
   }
 
-  // 画图的点击直接听指针事件：图表库会把两下挨得近的点击当成双击吞掉，第二个点就丢了
-  let pressed = null;
-  container.addEventListener("pointerdown", e => {
-    if (state.tool === "view" || e.button !== 0) return;
-    pressed = { x: e.clientX, y: e.clientY };
-  });
-  container.addEventListener("pointerup", e => {
-    if (!pressed || state.tool === "view") return;
-    const moved = Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y);
-    pressed = null;
-    if (moved > 4) return;
-    const box = container.getBoundingClientRect();
-    const point = { x: e.clientX - box.left, y: e.clientY - box.top };
-    const inMainPane = point.y >= 0 && point.y <= chart.panes()[0].getHeight() && point.x <= chart.timeScale().width();
-    handleDrawClick({ point, paneIndex: inMainPane ? 0 : -1, logical: chart.timeScale().coordinateToLogical(point.x) });
-  });
+  // ---------- 选中与调整（只在 ↖ 浏览时） ----------
+  function selectedItem() {
+    const s = state.selected;
+    const item = s && findItem(s.kind, s.id);
+    return item ? { kind: s.kind, item } : null;
+  }
+  const isSelected = (kind, id) => Boolean(state.selected) && state.selected.kind === kind && state.selected.id === id;
 
-  function nextId(prefix, list) {
-    const used = list.map(x => Number(String(x.id).slice(prefix.length)) || 0);
-    return `${prefix}${Math.max(0, ...used) + 1}`;
+  function select(kind, id) {
+    state.selected = kind ? { kind, id } : null;
+    renderHint();
+    renderSelectionBar();
+    overlay.refresh();
   }
 
+  function distanceToLine(x, y, g) {
+    const dx = g.x2 - g.x1, dy = g.y2 - g.y1;
+    const len = dx * dx + dy * dy;
+    const k = len ? clamp(((x - g.x1) * dx + (y - g.y1) * dy) / len, 0, 1) : 0;
+    return Math.hypot(x - (g.x1 + k * dx), y - (g.y1 + k * dy));
+  }
+
+  function hitLine(g, x, y) {
+    if (!g) return null;
+    if (Math.hypot(x - g.x1, y - g.y1) <= HIT + 1) return "a";
+    if (Math.hypot(x - g.x2, y - g.y2) <= HIT + 1) return "b";
+    return distanceToLine(x, y, g) <= HIT - 1 ? "body" : null;
+  }
+
+  // 没选中的中枢框内或框边都算点中；选中后边和角用来拉伸，框内用来平移
+  function hitZone(g, x, y, selected) {
+    if (!g) return null;
+    if (x < g.l - HIT || x > g.r + HIT || y < g.t - HIT || y > g.b + HIT) return null;
+    if (!selected) return "body";
+    const tolX = Math.min(HIT, (g.r - g.l) / 3), tolY = Math.min(HIT, (g.b - g.t) / 3);
+    const near = (v, edge, inward, tol) => (inward ? Math.abs(v - edge) <= tol : Math.abs(v - edge) <= HIT);
+    const v = near(y, g.t, y > g.t, tolY) ? "n" : near(y, g.b, y < g.b, tolY) ? "s" : "";
+    const h = near(x, g.l, x > g.l, tolX) ? "w" : near(x, g.r, x < g.r, tolX) ? "e" : "";
+    return v + h || "body";
+  }
+
+  function hitDrawing(x, y) {
+    const mine = currentDrawings();
+    const sel = selectedItem();
+    let selectedBody = null;
+    if (sel) {
+      const part = sel.kind === "zone" ? hitZone(zoneXY(sel.item), x, y, true) : hitLine(lineXY(sel.item), x, y);
+      if (part && !(sel.kind === "zone" && part === "body")) return { kind: sel.kind, id: sel.item.id, part };
+      if (part) selectedBody = { kind: sel.kind, id: sel.item.id, part };
+    }
+    for (const kind of ["segment", "pen"]) {
+      const list = mine[KINDS[kind]];
+      for (let k = list.length - 1; k >= 0; k--) if (hitLine(lineXY(list[k]), x, y)) return { kind, id: list[k].id, part: "body" };
+    }
+    if (selectedBody) return selectedBody;
+    for (let k = mine.zones.length - 1; k >= 0; k--) if (hitZone(zoneXY(mine.zones[k]), x, y, false)) return { kind: "zone", id: mine.zones[k].id, part: "body" };
+    return null;
+  }
+
+  function startDrag(hit, p) {
+    const item = findItem(hit.kind, hit.id);
+    const fromLogical = chart.timeScale().coordinateToLogical(p.x);
+    const fromPrice = candles.coordinateToPrice(p.y);
+    if (!item || fromLogical == null || fromPrice == null) return false;
+    state.drag = { kind: hit.kind, id: hit.id, part: hit.part, fromLogical, fromPrice, before: clone(item) };
+    setGuideMode(true);
+    renderSelectionBar();
+    return true;
+  }
+
+  // 端点原来贴着高点还是低点，平移后还贴同一侧
+  function sideOf(point) {
+    const bar = state.bars[idxOf(point.time)];
+    return Math.abs(point.value - bar.high) <= Math.abs(point.value - bar.low) ? "high" : "low";
+  }
+
+  function moveDrag(p) {
+    const d = state.drag;
+    const item = findItem(d.kind, d.id);
+    const logical = chart.timeScale().coordinateToLogical(p.x);
+    const cursor = candles.coordinateToPrice(p.y);
+    if (!item || logical == null || cursor == null) return;
+    const n = state.bars.length;
+    const before = d.before;
+    if (d.kind !== "zone" && d.part === "body") {
+      const ia = idxOf(before.points[0].time), ib = idxOf(before.points[1].time);
+      const shift = clamp(Math.round(logical - d.fromLogical), -Math.min(ia, ib), n - 1 - Math.max(ia, ib));
+      item.points = before.points.map((pt, j) => {
+        const bar = state.bars[(j ? ib : ia) + shift];
+        return { time: bar.t, value: roundPrice(sideOf(pt) === "high" ? bar.high : bar.low) };
+      });
+      state.snap = null;
+    } else if (d.kind !== "zone") {
+      const j = d.part === "a" ? 0 : 1;
+      const s = snapAt(p.x, p.y, "bar");
+      if (!s || state.bars[s.i].t === item.points[1 - j].time) return;
+      item.points[j] = pointOf(s);
+      state.snap = s;
+    } else if (d.part === "body") {
+      const ia = idxOf(before.start), ib = idxOf(before.end);
+      const shift = clamp(Math.round(logical - d.fromLogical), -ia, n - 1 - ib);
+      const dp = cursor - d.fromPrice;
+      Object.assign(item, {
+        start: state.bars[ia + shift].t, end: state.bars[ib + shift].t,
+        low: roundPrice(before.low + dp), high: roundPrice(before.high + dp),
+      });
+      state.snap = null;
+    } else {
+      const s = snapAt(p.x, p.y, "free");
+      if (!s) return;
+      let left = idxOf(before.start), right = idxOf(before.end), top = before.high, bottom = before.low;
+      const horizontal = /[we]/.test(d.part), vertical = /[ns]/.test(d.part);
+      if (d.part.includes("w")) left = s.i;
+      if (d.part.includes("e")) right = s.i;
+      if (d.part.includes("n")) top = s.value;
+      if (d.part.includes("s")) bottom = s.value;
+      Object.assign(item, {
+        start: state.bars[Math.min(left, right)].t, end: state.bars[Math.max(left, right)].t,
+        low: Math.min(top, bottom), high: Math.max(top, bottom),
+      });
+      state.snap = { i: horizontal ? s.i : null, value: vertical ? s.value : null, side: vertical ? s.side : null };
+    }
+    overlay.refresh();
+  }
+
+  function finishDrag() {
+    const d = state.drag;
+    state.drag = null;
+    state.snap = null;
+    const item = findItem(d.kind, d.id);
+    if (item && JSON.stringify(item) !== JSON.stringify(d.before)) {
+      pushHistory({ op: "edit", kind: d.kind, id: d.id, before: d.before });
+      saveDrawings();
+    }
+    setGuideMode(state.tool !== "view");
+    renderSelectionBar();
+    overlay.refresh();
+  }
+
+  function cancelDrag() {
+    const d = state.drag;
+    replaceItem(d.kind, d.id, d.before);
+    state.drag = null;
+    state.snap = null;
+    setGuideMode(state.tool !== "view");
+    renderSelectionBar();
+    overlay.refresh();
+  }
+
+  function deleteSelected() {
+    const sel = selectedItem();
+    if (!sel) return;
+    const list = listOf(sel.kind);
+    const index = list.indexOf(sel.item);
+    list.splice(index, 1);
+    pushHistory({ op: "delete", kind: sel.kind, index, item: clone(sel.item) });
+    saveDrawings();
+    renderCount();
+    select(null);
+  }
+
+  // 再点一次同一个标记就去掉
+  function markSelected(direction) {
+    const sel = selectedItem();
+    if (!sel || sel.kind !== "zone") return;
+    const before = clone(sel.item);
+    if (sel.item.direction === direction) delete sel.item.direction;
+    else sel.item.direction = direction;
+    pushHistory({ op: "edit", kind: "zone", id: sel.item.id, before });
+    saveDrawings();
+    renderSelectionBar();
+    overlay.refresh();
+  }
+
+  // 选中图形的操作条：中枢在框的右上方，笔和段在线的上方；放不下就放到下方
+  function renderSelectionBar() {
+    const el = $("selection");
+    const sel = state.tool === "view" && !state.drag ? selectedItem() : null;
+    if (!sel) { el.classList.remove("show"); return; }
+    $("sel-id").textContent = sel.item.id;
+    for (const btn of el.querySelectorAll("[data-mark]")) {
+      btn.hidden = sel.kind !== "zone";
+      btn.classList.toggle("on", sel.item.direction === btn.dataset.mark);
+    }
+    el.classList.add("show");
+    placeSelectionBar();
+  }
+
+  function placeSelectionBar() {
+    const el = $("selection");
+    if (!el.classList.contains("show")) return;
+    const sel = selectedItem();
+    if (!sel) return;
+    let frame = null;
+    if (sel.kind === "zone") frame = zoneXY(sel.item);
+    else {
+      const g = lineXY(sel.item);
+      if (g) frame = { l: Math.min(g.x1, g.x2), r: Math.max(g.x1, g.x2), t: Math.min(g.y1, g.y2), b: Math.max(g.y1, g.y2) };
+    }
+    const W = plotWidth(), H = mainHeight();
+    const visible = frame && frame.r >= 0 && frame.l <= W && frame.b >= 0 && frame.t <= H;
+    el.classList.toggle("off", !visible);
+    if (!visible) return;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    let x = sel.kind === "zone" ? frame.r - w : (frame.l + frame.r - w) / 2;
+    let y = frame.t - h - 8;
+    if (y < 4) y = frame.b + 8;
+    x = clamp(x, 4, Math.max(4, W - w - 4));
+    y = clamp(y, 4, Math.max(4, H - h - 4));
+    el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+
+  // ---------- 指针：画图的点击、选中、拖动 ----------
+  // 画图的点击直接听指针事件：图表库会把两下挨得近的点击当成双击吞掉，第二个点就丢了。
+  // 拖动选中的图形时在捕获阶段拦下 mousedown，图表库就不会同时拖动图表。
+  let pressed = null;
+  let blockChartPress = false;
+  const local = e => {
+    const r = container.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
+  container.addEventListener("pointermove", e => { state.mouse = local(e); }, true);
+  container.addEventListener("pointerleave", () => {
+    state.mouse = null;
+    state.hover = null;
+    renderInfo();
+    if (!state.drag && state.snap) { state.snap = null; overlay.refresh(); }
+  });
+  container.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    const p = local(e);
+    if (state.tool !== "view") { pressed = { ...p, hit: null }; return; }
+    const hit = inMain(p) ? hitDrawing(p.x, p.y) : null;
+    if (hit && isSelected(hit.kind, hit.id) && startDrag(hit, p)) {
+      blockChartPress = true;
+      e.stopPropagation();
+      pressed = null;
+      return;
+    }
+    pressed = { ...p, hit };
+  }, true);
+  container.addEventListener("mousedown", e => {
+    if (blockChartPress) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+  window.addEventListener("pointermove", e => { if (state.drag) moveDrag(local(e)); });
+  window.addEventListener("pointerup", e => {
+    blockChartPress = false;
+    if (state.drag) { finishDrag(); return; }
+    if (!pressed) return;
+    const p = local(e);
+    const moved = Math.hypot(p.x - pressed.x, p.y - pressed.y);
+    const hit = pressed.hit;
+    pressed = null;
+    if (moved > 4) return;
+    if (state.tool !== "view") { handleDrawClick(p); return; }
+    if (hit) select(hit.kind, hit.id);
+    else if (state.selected) select(null);
+  });
+
+  // ---------- 存取与撤销 ----------
   function currentDrawings() {
     return state.drawings[state.level] || (state.drawings[state.level] = emptyDrawings());
   }
   const emptyDrawings = () => ({ pens: [], segments: [], zones: [], history: [] });
+  const listOf = kind => currentDrawings()[KINDS[kind]];
+  const findItem = (kind, id) => listOf(kind).find(x => x.id === id);
+  function replaceItem(kind, id, item) {
+    const list = listOf(kind);
+    const k = list.findIndex(x => x.id === id);
+    if (k >= 0) list[k] = clone(item);
+  }
+
+  // 删掉后可撤销恢复，编号不复用
+  function nextId(kind) {
+    const prefix = PREFIX[kind];
+    const deleted = currentDrawings().history.filter(h => h && h.op === "delete" && h.kind === kind).map(h => h.item.id);
+    const used = [...listOf(kind).map(x => x.id), ...deleted].map(id => Number(String(id).slice(prefix.length)) || 0);
+    return `${prefix}${Math.max(0, ...used) + 1}`;
+  }
+
+  // 撤销记录：{op: "add" | "edit" | "delete", ...}；旧版只记新增的种类（"pen" 等字符串）
+  function pushHistory(entry) {
+    const history = currentDrawings().history;
+    history.push(entry);
+    if (history.length > HISTORY_LIMIT) history.splice(0, history.length - HISTORY_LIMIT);
+  }
 
   function undo() {
+    if (state.drag) { cancelDrag(); return; }
     if (state.draft) { state.draft = null; overlay.refresh(); return; }
-    const mine = currentDrawings();
-    const kind = mine.history.pop();
-    if (!kind) return;
-    ({ pen: mine.pens, segment: mine.segments, zone: mine.zones })[kind].pop();
+    const entry = currentDrawings().history.pop();
+    if (!entry) return;
+    if (typeof entry === "string") {
+      if (KINDS[entry]) listOf(entry).pop();
+    } else if (entry.op === "add") {
+      const list = listOf(entry.kind);
+      const k = list.findIndex(x => x.id === entry.id);
+      if (k >= 0) list.splice(k, 1);
+    } else if (entry.op === "edit") {
+      replaceItem(entry.kind, entry.id, entry.before);
+    } else if (entry.op === "delete") {
+      const list = listOf(entry.kind);
+      list.splice(Math.min(entry.index, list.length), 0, clone(entry.item));
+    }
+    if (state.selected && !findItem(state.selected.kind, state.selected.id)) state.selected = null;
     saveDrawings();
     renderCount();
+    renderHint();
+    renderSelectionBar();
     overlay.refresh();
   }
 
@@ -472,8 +974,11 @@
     if (!total) return;
     if (!window.confirm(`清空${level().label}的 ${total} 个画图？`)) return;
     state.drawings[state.level] = emptyDrawings();
+    state.selected = null;
     saveDrawings();
     renderCount();
+    renderHint();
+    renderSelectionBar();
     overlay.refresh();
   }
 
@@ -517,7 +1022,7 @@
       annotations: {
         pens: mine.pens.map(strip),
         segments: mine.segments.map(strip),
-        zones: mine.zones.map(({ id, start, end, low, high, created_at }) => ({ id, start, end, low, high, created_at })),
+        zones: mine.zones.map(({ id, start, end, low, high, direction, created_at }) => ({ id, start, end, low, high, direction: direction || null, created_at })),
       },
     };
   }
@@ -567,6 +1072,10 @@
   for (const btn of document.querySelectorAll("[data-action]")) {
     btn.addEventListener("click", () => ({ undo, clear: clearDrawings, export: exportDrawings })[btn.dataset.action]());
   }
+  for (const btn of document.querySelectorAll("[data-mark]")) {
+    btn.addEventListener("click", () => { markSelected(btn.dataset.mark); btn.blur(); });
+  }
+  $("sel-delete").addEventListener("click", () => deleteSelected());
   $("recompute").addEventListener("click", () => {
     if (!post({ type: "recompute", symbol: state.payload && state.payload.symbol })) toast("原型里不能重算，接进 tidemark 后可用");
   });

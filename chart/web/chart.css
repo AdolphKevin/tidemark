@@ -9,6 +9,8 @@
   --red: #a6716b;
   --green: #678b71;
   --user: #45c4c9;
+  --zone-up: #d9776c;
+  --zone-down: #5fae7e;
   --ma5: #cfcfcf;
   --ma10: #c8a951;
   --ma20: #b384c0;
@@ -142,12 +144,69 @@ kbd {
   line-height: 18px;
 }
 .legend .row { display: flex; gap: 10px; white-space: nowrap; }
-.legend .t { color: var(--text-strong); }
-.legend b { font-weight: 400; color: var(--muted); margin-right: 2px; }
 .legend .ma5 { color: var(--ma5); }
 .legend .ma10 { color: var(--ma10); }
 .legend .ma20 { color: var(--ma20); }
 .legend .ma250 { color: var(--ma250); }
+
+/* 光标旁的单根 K 线信息 */
+.info {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  display: none;
+  min-width: 124px;
+  padding: 6px 9px 7px;
+  pointer-events: none;
+  background: rgba(28,29,32,0.92);
+  border: 1px solid #34353a;
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+  font-variant-numeric: tabular-nums;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.info.show { display: block; }
+.info .t { color: var(--text-strong); margin-bottom: 3px; }
+.info dl { margin: 0; display: grid; grid-template-columns: auto 1fr; column-gap: 14px; }
+.info dt { color: var(--muted); }
+.info dd { margin: 0; text-align: right; color: var(--text-strong); }
+
+/* 选中手画图形后的操作条 */
+.selection {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 6;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: rgba(28,29,32,0.96);
+  border: 1px solid #35363b;
+  border-radius: 7px;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+  white-space: nowrap;
+}
+.selection.show { display: flex; }
+.selection.off { visibility: hidden; }
+.selection .sel-id { color: var(--muted); padding: 0 6px 0 5px; font-variant-numeric: tabular-nums; }
+.selection button {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.selection button:hover { background: #2a2b30; color: var(--text-strong); }
+.selection .mark-up { color: var(--zone-up); }
+.selection .mark-down { color: var(--zone-down); }
+.selection .mark-up:hover, .selection .mark-up.on { background: rgba(217,119,108,0.18); color: var(--zone-up); }
+.selection .mark-down:hover, .selection .mark-down.on { background: rgba(95,174,126,0.18); color: var(--zone-down); }
+.selection .mark-up.on, .selection .mark-down.on { box-shadow: inset 0 0 0 1px currentColor; }
 
 .hint {
   position: absolute;
