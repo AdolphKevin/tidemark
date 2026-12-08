@@ -1,0 +1,8 @@
+{
+  "format": "channelwill/team-workflow",
+  "data_version": 1,
+  "project": {
+    "id": "github.com/AdolphKevin/tidemark",
+    "name": "tidemark"
+  }
+}
