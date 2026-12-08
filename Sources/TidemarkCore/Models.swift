@@ -1,6 +1,7 @@
 import Foundation
 
-/// 自选列表里的一项。symbol 带市场前缀，如 sh600519、sz399006、bj920819。
+/// 自选列表里的一项。symbol 带市场前缀，如 sh600519、sz399006、bj920819；
+/// 通达信自编指数用 tdx 前缀，如 tdx880003，行情从通达信服务器取。
 public struct Security: Codable, Hashable, Sendable {
     public var symbol: String
     public var name: String

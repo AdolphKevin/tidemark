@@ -23,19 +23,32 @@ final class QuoteService: Sendable {
         return URLSession(configuration: config)
     }()
 
-    /// 自选多时拆成几个请求同时发。部分请求失败时返回取到的那些（缺的会在菜单里显示「N 只没有取到报价」），
-    /// 全部失败才报错。
+    private let tdx = TdxClient()
+
+    /// 腾讯有的按每 100 只拆成几个请求，通达信自编指数另发一个请求，全部同时发。
+    /// 部分请求失败时返回取到的那些（缺的会在菜单里显示「N 只没有取到报价」），全部失败才报错。
     func quotes(for symbols: [String]) async throws -> [String: Quote] {
         guard !symbols.isEmpty else { return [:] }
-        let urls = TencentQuotes.urls(for: symbols)
-        guard !urls.isEmpty else { throw QuoteServiceError.badURL }
+        let tdxIndexes = symbols.compactMap(TdxIndexes.index(for:))
+        let tencentSymbols = symbols.filter { !TdxIndexes.contains($0) }
+        let urls = TencentQuotes.urls(for: tencentSymbols)
+        if !tencentSymbols.isEmpty && urls.isEmpty { throw QuoteServiceError.badURL }
+
+        var jobs: [@Sendable () async throws -> [String: Quote]] = urls.map { url in
+            { [self] in
+                let data = try await fetch(url)
+                guard let text = TencentQuotes.decode(data) else { throw QuoteServiceError.undecodable }
+                return TencentQuotes.parse(text)
+            }
+        }
+        if !tdxIndexes.isEmpty {
+            jobs.append { [tdx] in try await tdx.quotes(for: tdxIndexes) }
+        }
         let outcomes = await withTaskGroup(of: Result<[String: Quote], Error>.self) { group in
-            for url in urls {
-                group.addTask { [self] in
+            for job in jobs {
+                group.addTask {
                     do {
-                        let data = try await fetch(url)
-                        guard let text = TencentQuotes.decode(data) else { throw QuoteServiceError.undecodable }
-                        return .success(TencentQuotes.parse(text))
+                        return .success(try await job())
                     } catch {
                         return .failure(error)
                     }
@@ -57,13 +70,20 @@ final class QuoteService: Sendable {
         return merged
     }
 
+    /// 腾讯的搜索结果后面接上本地匹配的通达信自编指数。腾讯搜索失败但本地有匹配时，只返回本地的。
     func search(_ query: String) async throws -> [SearchResult] {
-        guard let url = TencentSearch.url(for: query) else { throw QuoteServiceError.badURL }
-        let data = try await fetch(url)
-        guard let text = String(data: data, encoding: .utf8) ?? TencentQuotes.decode(data) else {
-            throw QuoteServiceError.undecodable
+        let local = TdxIndexes.search(query)
+        do {
+            guard let url = TencentSearch.url(for: query) else { throw QuoteServiceError.badURL }
+            let data = try await fetch(url)
+            guard let text = String(data: data, encoding: .utf8) ?? TencentQuotes.decode(data) else {
+                throw QuoteServiceError.undecodable
+            }
+            return TencentSearch.parse(text) + local
+        } catch {
+            if local.isEmpty || Task.isCancelled { throw error }
+            return local
         }
-        return TencentSearch.parse(text)
     }
 
     private func fetch(_ url: URL) async throws -> Data {

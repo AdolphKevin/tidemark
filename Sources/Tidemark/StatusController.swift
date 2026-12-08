@@ -393,8 +393,11 @@ final class StatusController: NSObject, NSMenuDelegate {
         }
         submenu.addItem(.separator())
 
-        submenu.addItem(item("在雪球中打开", #selector(openInXueqiu(_:)), symbol: symbol))
-        submenu.addItem(.separator())
+        // 通达信自编指数在雪球上没有页面。
+        if !TdxIndexes.contains(symbol) {
+            submenu.addItem(item("在雪球中打开", #selector(openInXueqiu(_:)), symbol: symbol))
+            submenu.addItem(.separator())
+        }
         submenu.addItem(item("从自选中删除", #selector(removeSecurity(_:)), symbol: symbol))
         return submenu
     }
