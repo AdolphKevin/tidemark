@@ -10,6 +10,7 @@ struct Preferences: Equatable {
     var refreshSeconds: Int
     var hideQuotes: Bool
     var hotKey: HotKeyChoice
+    var appIcon: AppIconStyle
 }
 
 /// 设置窗口读写设置的入口，由 StatusController 提供：保存后菜单栏、刷新定时和全局快捷键立即跟着变。
@@ -116,6 +117,16 @@ struct SettingsView: View {
                 } label: {
                     Text("刷新间隔")
                     Text("只在 9:25–11:30、13:00–15:00 内刷新，其他时间不刷新")
+                }
+            }
+
+            Section("图标") {
+                Picker(selection: binding(\.appIcon)) {
+                    Text("低调：灰色浪纹").tag(AppIconStyle.subtle)
+                    Text("醒目：红绿 K 线").tag(AppIconStyle.vivid)
+                } label: {
+                    Text("程序坞图标")
+                    Text("开着窗口时程序坞和 ⌘Tab 里显示的图标；访达和通知里始终是低调图标")
                 }
             }
 

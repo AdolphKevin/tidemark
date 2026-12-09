@@ -9,7 +9,7 @@ final class Settings {
     /// 改名前（看盘，local.kanpan）存设置的偏好设置域。
     private static let legacyDomain = "local.kanpan"
     private static let keys = ["watchlist", "nameStyle", "colorStyle", "rapidEnabled", "rapidMinutes",
-                               "rapidPercent", "alertSound", "hotKey", "refreshSeconds", "hideQuotes"]
+                               "rapidPercent", "alertSound", "hotKey", "refreshSeconds", "hideQuotes", "appIcon"]
 
     init() {
         migrateLegacyDefaults()
@@ -104,9 +104,15 @@ final class Settings {
         set { defaults.set(newValue, forKey: "hideQuotes") }
     }
 
+    /// 程序坞和 ⌘Tab 里的图标，默认低调。
+    var appIcon: AppIconStyle {
+        get { defaults.string(forKey: "appIcon").flatMap(AppIconStyle.init(rawValue:)) ?? .subtle }
+        set { defaults.set(newValue.rawValue, forKey: "appIcon") }
+    }
+
     /// 设置窗口里显示的那几项的当前值。
     var preferences: Preferences {
         Preferences(nameStyle: nameStyle, colorStyle: colorStyle, refreshSeconds: refreshSeconds,
-                    hideQuotes: hideQuotes, hotKey: hotKey)
+                    hideQuotes: hideQuotes, hotKey: hotKey, appIcon: appIcon)
     }
 }

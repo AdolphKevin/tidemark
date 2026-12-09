@@ -18,7 +18,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Tidemark" "$app/Contents/MacOS/Tidemark"
 cp app/Info.plist "$app/Contents/Info.plist"
-cp app/icon/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+cp app/icon/AppIcon.icns app/icon/AppIconVivid.icns "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/chart"
 cp -R chart/web "$app/Contents/Resources/chart/web"
 rm -rf "$app/Contents/Resources/chart/web/sample"  # 浏览器预览用的样例数据，不进应用

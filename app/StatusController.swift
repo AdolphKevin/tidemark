@@ -59,6 +59,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         statusItem.menu = menu
         notifier.onStatusChange = { [weak self] in self?.watchlistWindow?.model.reloadAlerts() }
         notifier.setUp()
+        DockPresence.icon = settings.appIcon
         registerHotKey()
         renderBar()
         rebuildMenu()
@@ -443,7 +444,9 @@ final class StatusController: NSObject, NSMenuDelegate {
         settings.refreshSeconds = new.refreshSeconds
         settings.hideQuotes = new.hideQuotes
         settings.hotKey = new.hotKey
+        settings.appIcon = new.appIcon
         if new.hotKey != old.hotKey { registerHotKey() }
+        if new.appIcon != old.appIcon { DockPresence.icon = new.appIcon }
         renderBar()
         // 自选管理窗口里现价的颜色跟着配色走。
         if new.colorStyle != old.colorStyle { watchlistWindow?.model.quotesChanged() }

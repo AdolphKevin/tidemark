@@ -1,6 +1,7 @@
-// 生成 App 图标 app/icon/AppIcon.icns。改了图样再运行一次：
-//   swift app/icon/make-icon.swift
-// 图样：夜色海面上升起的 K 线（红涨绿跌），潮水漫过底部，浪头一道亮线是“潮痕”。
+// 生成 App 图标，两套图样，在设置窗口里选：
+//   AppIcon.icns       低调（默认，也是应用包的图标）：石墨灰底上几道灰色浪纹，最上一道略亮是“潮痕”，不带红绿、不像行情软件。
+//   AppIconVivid.icns  醒目：夜色海面上升起的 K 线（红涨绿跌），潮水漫过底部，浪头一道亮线是“潮痕”。
+// 改了图样再运行一次：swift app/icon/make-icon.swift [预览 png 所在目录]
 import AppKit
 
 let canvas: CGFloat = 1024
@@ -31,7 +32,9 @@ func wave(baseline: CGFloat, amplitude: CGFloat, phase: CGFloat, in rect: CGRect
     return path
 }
 
-func drawIcon(_ ctx: CGContext) {
+enum Variant: String, CaseIterable { case subtle, vivid }
+
+func drawIcon(_ ctx: CGContext, _ variant: Variant) {
     // macOS 图标网格：1024 画布里 824 见方的圆角主体，四周留给投影。
     let body = CGRect(x: 100, y: 100, width: 824, height: 824)
     let shape = CGPath(roundedRect: body, cornerWidth: 185, cornerHeight: 185, transform: nil)
@@ -39,14 +42,55 @@ func drawIcon(_ ctx: CGContext) {
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 28, color: color(0x000000, 0.35))
     ctx.addPath(shape)
-    ctx.setFillColor(color(0x0B1A33))
+    ctx.setFillColor(color(variant == .subtle ? 0x222428 : 0x0B1A33))
     ctx.fillPath()
     ctx.restoreGState()
 
     ctx.saveGState()
     ctx.addPath(shape)
     ctx.clip()
+    switch variant {
+    case .subtle: drawSubtle(ctx, body)
+    case .vivid: drawVivid(ctx, body)
+    }
+    ctx.restoreGState()
 
+    // 主体内沿一圈细高光，小尺寸下也能和深色程序坞分开。
+    ctx.addPath(CGPath(roundedRect: body.insetBy(dx: 2, dy: 2), cornerWidth: 183, cornerHeight: 183, transform: nil))
+    ctx.setStrokeColor(color(0xFFFFFF, 0.10))
+    ctx.setLineWidth(4)
+    ctx.strokePath()
+}
+
+/// 低调：石墨灰底，退潮后沙滩上的几道浪纹，只用灰阶。
+func drawSubtle(_ ctx: CGContext, _ body: CGRect) {
+    ctx.drawLinearGradient(gradient([(0x3A3D42, 0), (0x1E2023, 1)]),
+                           start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.minY), options: [])
+    // 潮痕以下的湿沙略深一层。
+    let mark = wave(baseline: 560, amplitude: 30, phase: 0.6, in: body)
+    let wet = mark.mutableCopy()!
+    wet.addLine(to: CGPoint(x: body.maxX, y: body.minY))
+    wet.addLine(to: CGPoint(x: body.minX, y: body.minY))
+    wet.closeSubpath()
+    ctx.addPath(wet)
+    ctx.setFillColor(color(0x000000, 0.18))
+    ctx.fillPath()
+
+    ctx.setLineCap(.round)
+    // 下面几道旧浪纹越往下越淡。
+    for (baseline, phase, alpha) in [(450.0, 1.3, 0.30), (350.0, 2.0, 0.20), (250.0, 2.7, 0.12)] as [(CGFloat, CGFloat, CGFloat)] {
+        ctx.addPath(wave(baseline: baseline, amplitude: 24, phase: phase, in: body))
+        ctx.setStrokeColor(color(0xC8CCD1, alpha))
+        ctx.setLineWidth(14)
+        ctx.strokePath()
+    }
+    ctx.addPath(mark)
+    ctx.setStrokeColor(color(0xD9DDE2, 0.85))
+    ctx.setLineWidth(22)
+    ctx.strokePath()
+}
+
+func drawVivid(_ ctx: CGContext, _ body: CGRect) {
     // 夜空：上深蓝、下偏青，右上一点月光。
     ctx.drawLinearGradient(gradient([(0x0A1630, 0), (0x123A5A, 1)]),
                            start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.minY), options: [])
@@ -100,43 +144,39 @@ func drawIcon(_ ctx: CGContext) {
     ctx.setLineWidth(14)
     ctx.setLineCap(.round)
     ctx.strokePath()
-
-    ctx.restoreGState()
-
-    // 主体内沿一圈细高光，小尺寸下也能和深色程序坞分开。
-    ctx.addPath(CGPath(roundedRect: body.insetBy(dx: 2, dy: 2), cornerWidth: 183, cornerHeight: 183, transform: nil))
-    ctx.setStrokeColor(color(0xFFFFFF, 0.10))
-    ctx.setLineWidth(4)
-    ctx.strokePath()
 }
 
-func png(size: Int) -> Data {
+func png(size: Int, _ variant: Variant) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     let ctx = NSGraphicsContext(bitmapImageRep: rep)!.cgContext
     ctx.interpolationQuality = .high
     ctx.scaleBy(x: CGFloat(size) / canvas, y: CGFloat(size) / canvas)
-    drawIcon(ctx)
+    drawIcon(ctx, variant)
     return rep.representation(using: .png, properties: [:])!
 }
 
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("AppIcon.iconset")
-try? FileManager.default.removeItem(at: iconset)
-try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
-for base in [16, 32, 128, 256, 512] {
-    try png(size: base).write(to: iconset.appendingPathComponent("icon_\(base)x\(base).png"))
-    try png(size: base * 2).write(to: iconset.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
+for variant in Variant.allCases {
+    let name = variant == .subtle ? "AppIcon" : "AppIconVivid"
+    let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).iconset")
+    try? FileManager.default.removeItem(at: iconset)
+    try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
+    for base in [16, 32, 128, 256, 512] {
+        try png(size: base, variant).write(to: iconset.appendingPathComponent("icon_\(base)x\(base).png"))
+        try png(size: base * 2, variant).write(to: iconset.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
+    }
+    if CommandLine.arguments.count > 1 {
+        let preview = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("\(name).png")
+        try png(size: 1024, variant).write(to: preview)
+    }
+    let output = here.appendingPathComponent("\(name).icns")
+    let iconutil = Process()
+    iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+    iconutil.arguments = ["-c", "icns", iconset.path, "-o", output.path]
+    try iconutil.run()
+    iconutil.waitUntilExit()
+    precondition(iconutil.terminationStatus == 0, "iconutil 失败")
+    print("已生成 \(output.path)")
 }
-if CommandLine.arguments.count > 1 {
-    // 预览：swift app/icon/make-icon.swift <输出 png 路径>
-    try png(size: 1024).write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
-}
-let iconutil = Process()
-iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-iconutil.arguments = ["-c", "icns", iconset.path, "-o", here.appendingPathComponent("AppIcon.icns").path]
-try iconutil.run()
-iconutil.waitUntilExit()
-precondition(iconutil.terminationStatus == 0, "iconutil 失败")
-print("已生成 \(here.appendingPathComponent("AppIcon.icns").path)")
