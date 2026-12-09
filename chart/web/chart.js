@@ -575,7 +575,6 @@
 
     for (const btn of $("levels").children) btn.setAttribute("aria-selected", String(btn.dataset.level === key));
     renderMeta();
-    renderNotes();
     renderLegend(n - 1);
     renderInfo();
     renderCount();
@@ -668,26 +667,10 @@
   function renderMeta() {
     const lv = level();
     const adj = lv.adjustment === "qfq" ? "前复权" : "未复权";
-    const forming = (lv.zones || []).some(z => z.forming) ? " · 虚线框是中枢候选：三笔重叠，等同向出中枢" : "";
     const at = state.liveAt;
     const live = state.liveNote ? ` · ${state.liveNote}`
       : at ? ` · K 线更新于 ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}` : "";
-    $("meta").textContent = `${adj} · 结构计算于 ${state.payload.computed_at || "—"}${live}${forming}`;
-  }
-
-  // 结构图例：只列这张图上出现了的标记，写在均线读数下面（说明写在页面文字里，不用悬停提示）
-  function renderNotes() {
-    const lv = level();
-    const parts = [];
-    if (state.showStructure && lv) {
-      const zones = lv.zones || [];
-      if (zones.some(z => z.level === 2)) parts.push("粗框：线段重叠出的高一级中枢");
-      if (zones.some(z => z.maintain)) parts.push("虚线延长：新中枢没长到同级别，旧中枢仍在维持");
-      if ((lv.walks || []).length) parts.push("底边色带：走势分解");
-      if ((lv.walks || []).some(w => w.pen_as_segment)) parts.push("一笔看成线段：这一笔同时是大一级别的一笔，这几段按线段分解，中枢到大一级别看");
-      if ((lv.points || []).length) parts.push("买卖点：不带前缀的是同级别分解视角，“维·”是中枢维持视角，“段”是线段级，“?”是候选");
-    }
-    $("notes").textContent = parts.join(" · ");
+    $("meta").textContent = `${adj} · 结构计算于 ${state.payload.computed_at || "—"}${live}`;
   }
 
   // 左上角只留均线的数值，兼作均线颜色的图例
@@ -736,7 +719,6 @@
     if (state.showStructure === Boolean(on)) return;
     state.showStructure = Boolean(on);
     $("toggle-structure").classList.toggle("on", state.showStructure);
-    renderNotes();
     overlay.refresh();
   }
 
