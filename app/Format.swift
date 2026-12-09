@@ -69,9 +69,18 @@ public enum TickerFormat {
 
     /// 当前成交额比昨天多了还是少了，如「放量 320亿」「缩量 1195亿」；差不到一亿算持平。
     public static func turnoverChange(now: Double, previous: Double) -> String {
+        switch turnoverTrend(now: now, previous: previous) {
+        case .flat: return "持平"
+        case .up: return "放量 " + turnover(now - previous)
+        case .down: return "缩量 " + turnover(previous - now)
+        }
+    }
+
+    /// 放量算涨、缩量算跌，下拉菜单按配色给「放量 / 缩量 + 金额」着色；差不到一亿算持平，不着色。
+    public static func turnoverTrend(now: Double, previous: Double) -> Direction {
         let difference = now - previous
-        if abs(difference) < 1e8 { return "持平" }
-        return (difference > 0 ? "放量 " : "缩量 ") + turnover(abs(difference))
+        if abs(difference) < 1e8 { return .flat }
+        return difference > 0 ? .up : .down
     }
 
     /// 某个涨跌方向在给定配色下用红还是绿；nil 表示不着色。

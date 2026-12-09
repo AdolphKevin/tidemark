@@ -190,4 +190,13 @@ let tdxBreadthHex = "b1cb74001c01206300003e05b900c800789c6394656260340001432efec
         #expect(TickerFormat.turnoverChange(now: 12100e8, previous: 11000e8) == "放量 1100亿")
         #expect(TickerFormat.turnoverChange(now: 11000.4e8, previous: 11000e8) == "持平")
     }
+
+    // 用户 2026-12-09：缩量加金额用绿色，放量加金额用红色。放量按涨、缩量按跌交给配色，红涨绿跌下就是这两个颜色。
+    @Test func trendsColorLikeUpAndDown() {
+        #expect(TickerFormat.turnoverTrend(now: 12100e8, previous: 11000e8) == .up)
+        #expect(TickerFormat.turnoverTrend(now: 11783e8, previous: 12978e8) == .down)
+        #expect(TickerFormat.turnoverTrend(now: 11000.4e8, previous: 11000e8) == .flat)
+        #expect(TickerFormat.tint(TickerFormat.turnoverTrend(now: 12100e8, previous: 11000e8), style: .redUp) == .red)
+        #expect(TickerFormat.tint(TickerFormat.turnoverTrend(now: 11783e8, previous: 12978e8), style: .redUp) == .green)
+    }
 }

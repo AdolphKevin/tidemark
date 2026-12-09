@@ -315,13 +315,9 @@ final class StatusController: NSObject, NSMenuDelegate {
         menu.addItem(headerItem)
         menu.addItem(.separator())
 
-        breadthItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        breadthItem.isEnabled = false
-        breadthItem.attributedTitle = breadthTitle()
+        breadthItem = infoItem(breadthTitle())
         menu.addItem(breadthItem)
-        turnoverItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        turnoverItem.isEnabled = false
-        turnoverItem.attributedTitle = turnoverTitle()
+        turnoverItem = infoItem(turnoverTitle())
         menu.addItem(turnoverItem)
         menu.addItem(.separator())
 
@@ -389,12 +385,16 @@ final class StatusController: NSObject, NSMenuDelegate {
         let quit = NSMenuItem(title: "退出潮痕", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
+
+        // 有勾选的项时菜单留出勾选列，普通项的文字往右挪；市场概况跟着对齐。
+        let checked = menu.items.contains { $0.state != .off }
+        for item in [breadthItem, turnoverItem] { (item.view as? MenuTextView)?.checkColumn = checked }
     }
 
     private func updateMenu() {
         headerItem.title = headerText()
-        breadthItem.attributedTitle = breadthTitle()
-        turnoverItem.attributedTitle = turnoverTitle()
+        (breadthItem.view as? MenuTextView)?.text = breadthTitle()
+        (turnoverItem.view as? MenuTextView)?.text = turnoverTitle()
         for security in settings.watchlist {
             rowItems[security.symbol]?.attributedTitle = rowTitle(for: security)
         }
@@ -418,6 +418,16 @@ final class StatusController: NSObject, NSMenuDelegate {
         return item
     }
 
+    /// 只用来看的一行：用自定义视图显示，不被调淡，也不高亮、不响应点击。
+    private func infoItem(_ text: NSAttributedString) -> NSMenuItem {
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        let view = MenuTextView()
+        view.text = text
+        item.view = view
+        return item
+    }
+
     /// 市场概况第一行：沪深两市的上涨、下跌家数，红涨绿跌跟着配色走。
     private func breadthTitle() -> NSAttributedString {
         let base = marketAttributes()
@@ -434,24 +444,29 @@ final class StatusController: NSObject, NSMenuDelegate {
         return title
     }
 
-    /// 市场概况第二行：两市成交额，和昨天同一时刻、昨天全天比。
+    /// 市场概况第二行：两市成交额，和昨天同一时刻、昨天全天比。「放量 / 缩量 + 金额」按配色着色，放量算涨、缩量算跌。
     private func turnoverTitle() -> NSAttributedString {
         let base = marketAttributes()
         guard let market, let turnover = market.turnover else {
             return NSAttributedString(string: market == nil ? "两市成交额正在获取…" : "两市成交额取不到", attributes: base)
         }
-        var text = "两市成交 " + TickerFormat.turnover(turnover)
+        let title = NSMutableAttributedString(string: "两市成交 " + TickerFormat.turnover(turnover), attributes: base)
         if let comparison = market.comparison {
             let label = comparison.wholeDay ? "较昨日" : "较昨日同时"
-            text += "　" + label + " " + TickerFormat.turnoverChange(now: turnover, previous: comparison.previousSameTime)
-            text += "　昨日 " + TickerFormat.turnover(comparison.previousTotal)
+            title.append(NSAttributedString(string: "　" + label + " ", attributes: base))
+            var change = base
+            let trend = TickerFormat.turnoverTrend(now: turnover, previous: comparison.previousSameTime)
+            if let tint = color(for: trend) { change[.foregroundColor] = tint }
+            title.append(NSAttributedString(
+                string: TickerFormat.turnoverChange(now: turnover, previous: comparison.previousSameTime), attributes: change))
+            title.append(NSAttributedString(string: "　昨日 " + TickerFormat.turnover(comparison.previousTotal), attributes: base))
         } else {
-            text += "　昨日成交取不到"
+            title.append(NSAttributedString(string: "　昨日成交取不到", attributes: base))
         }
-        return NSAttributedString(string: text, attributes: base)
+        return title
     }
 
-    /// 市场概况是不能点的菜单项，文字颜色写明，不让菜单画成灰色。
+    /// 市场概况的文字：和自选行同一字体，颜色写明，自定义视图里不会跟着菜单变灰。
     private func marketAttributes() -> [NSAttributedString.Key: Any] {
         [.font: rowFont, .foregroundColor: NSColor.labelColor]
     }
@@ -719,5 +734,47 @@ final class StatusController: NSObject, NSMenuDelegate {
         rebuildMenu()
         watchlistWindow?.model.reload()
         if refetch { refresh() }
+    }
+}
+
+/// 下拉菜单里只用来看的一行字。停用的菜单项系统会整行调淡，标题里写明文字颜色也一样（用户 2026-12-09 指出市场概况看不清），
+/// 所以放进自定义视图：不调淡，不高亮，点了也不收起菜单。
+/// 文字左边和普通菜单项的文字对齐：菜单有勾选列时留 24，没有时留 15（2026-12-09 在 macOS 15 上弹出菜单截图量的）。
+private final class MenuTextView: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private var leading: NSLayoutConstraint!
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 200, height: 22))
+        autoresizingMask = .width
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byClipping
+        addSubview(label)
+        leading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24)
+        NSLayoutConstraint.activate([leading, label.centerYAnchor.constraint(equalTo: centerYAnchor)])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    var text: NSAttributedString {
+        get { label.attributedStringValue }
+        set {
+            label.attributedStringValue = newValue
+            fitWidth()
+        }
+    }
+
+    var checkColumn = true {
+        didSet {
+            leading.constant = checkColumn ? 24 : 15
+            fitWidth()
+        }
+    }
+
+    /// 菜单按各项视图的宽度定宽，这一行的字要放得下。
+    private func fitWidth() {
+        setFrameSize(NSSize(width: ceil(leading.constant + label.fittingSize.width + 14), height: frame.height))
     }
 }

@@ -4,14 +4,15 @@ scope: ["self:app/StatusController.swift", "self:quotes/Market.swift", "self:quo
 source: ["self:quotes/Market.swift"]
 status: "accepted"
 tags: ["下拉菜单", "市场概况", "涨跌家数", "两市成交额", "缩量", "放量", "指数分组", "上证指数", "深证成指", "5 日分时"]
-symbols: ["MarketOverview", "MarketBreadth", "MarketTurnover", "TurnoverComparison", "TurnoverDay", "TencentMinutes", "WatchGroup", "TurnoverHistoryCache"]
+symbols: ["MenuTextView", "MarketOverview", "MarketBreadth", "MarketTurnover", "TurnoverComparison", "TurnoverDay", "TencentMinutes", "WatchGroup", "TurnoverHistoryCache"]
 related: ["decisions/2026-12-08-tdx-average-price-source.md", "rules/tencent-quote-batch-size.md", "rules/refresh-trading-hours.md"]
 ---
 # 下拉菜单顶上显示市场概况，自选分成指数和个股两组
 
 用户 2026-12-09 给了两张参考图（涨跌平家数加成交额、缩量、昨成交的竖条；指数卡片一行加自选表格），要求“把指数和个股进行区分展示，同时把实时的市场行情也给展示出来”。先出设计、验证数据源，用户同意按建议做。
 
-- 市场概况两行，放在抬头下面，不能选：沪深上涨、下跌家数；两市成交额、较昨日同时放量或缩量、昨日全天成交额。午休按 11:30 比，行情时间到 15:00 后写「较昨日」比全天；开盘前比不了。
+- 市场概况两行，放在抬头下面，不能选（自定义视图 `MenuTextView` 显示，见下）：沪深上涨、下跌家数；两市成交额、较昨日同时放量或缩量、昨日全天成交额。午休按 11:30 比，行情时间到 15:00 后写「较昨日」比全天；开盘前比不了。「放量 / 缩量 + 金额」按配色着色，放量算涨、缩量算跌（用户 2026-12-09：缩量用绿色、放量用红色），跟涨跌家数一样随设置里的配色变。
+- 概况两行用自定义视图显示，不用停用的菜单项：停用项系统会整行调淡，标题里写明文字颜色也一样，用户 2026-12-09 指出看不清。视图不高亮、点了不收起菜单；文字左边和普通项对齐，菜单有勾选列时留 24、没有时留 15（macOS 15 上弹出菜单截图量的，系统改了菜单排版要重量）。抬头「行情时间 … · 休市」仍是停用项，灰色当标题。
 - 只算沪深：北证50 的腾讯分时没有成交额，没法和昨天同一时刻比；涨跌家数跟着用同一口径。
 - 不显示平盘家数：通达信回包里没有，总数减涨跌也没有干净的口径。
 - 涨跌家数取自通达信上证指数（市场 1）、深证成指（市场 0）行情的买一量、卖一量位置，2026-12-09 和东方财富 `f104/f105` 对照只差几家（取数先后）。两市缺一个就不显示，不拿半边充数。
