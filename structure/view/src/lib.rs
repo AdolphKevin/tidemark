@@ -136,6 +136,7 @@ fn build_level(
     let freq = match period {
         Period::Daily => Freq::D,
         Period::ThirtyMinutes => Freq::F30,
+        Period::FifteenMinutes => Freq::F15,
         Period::FiveMinutes => Freq::F5,
     };
     let analysis = analyze_bars(

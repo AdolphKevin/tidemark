@@ -14,17 +14,25 @@ pub enum Period {
     Daily,
     #[serde(rename = "30m")]
     ThirtyMinutes,
+    #[serde(rename = "15m")]
+    FifteenMinutes,
     #[serde(rename = "5m")]
     FiveMinutes,
 }
 
 impl Period {
-    pub const ALL: [Self; 3] = [Self::Daily, Self::ThirtyMinutes, Self::FiveMinutes];
+    pub const ALL: [Self; 4] = [
+        Self::Daily,
+        Self::ThirtyMinutes,
+        Self::FifteenMinutes,
+        Self::FiveMinutes,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Daily => "1d",
             Self::ThirtyMinutes => "30m",
+            Self::FifteenMinutes => "15m",
             Self::FiveMinutes => "5m",
         }
     }
@@ -33,6 +41,7 @@ impl Period {
         match self {
             Self::Daily => "日线",
             Self::ThirtyMinutes => "30分",
+            Self::FifteenMinutes => "15分",
             Self::FiveMinutes => "5分",
         }
     }

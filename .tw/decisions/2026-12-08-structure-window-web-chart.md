@@ -11,6 +11,7 @@ symbols: ["StructureWindowController", "StructureCenter", "TidemarkChart"]
 用户确认（2026-12-08）：结构窗口是原生 NSWindow，里面用 WKWebView 加载 `chart/web/` 的图表页（Lightweight Charts 5.2.1，三个窗格：K 线和均线、成交量、MACD）。用户比较过原生绘制，选了内嵌网页：图表库现成，画图交互和浏览器原型一致。
 
 - 页面只认 `tidemark/structure-view` v1 JSON，由 Swift 经 `TidemarkChart.load` 注入，不联网；页面经 `window.webkit.messageHandlers.tidemark` 发回 `ready`、`recompute`、`export`。
+- 级别是日线、30 分、15 分、5 分（用户 2026-12-09 加 15 分：“加一下 15 分钟级别，同时可以复用结构绘制功能”）。15 分和其他分钟级别一样取腾讯分钟线、算笔线段中枢、共用画图；缓存里早于这次的结构没有 15 分，重算后才有。
 - 分型在数据里保留给命令行，页面不画（用户：“分型也是结构，但不需要刻意标到页面上”）。
 - Tab 切换均线由页面处理；Caps Lock 由 Swift 读系统灯的状态告诉页面，灯灭显示结构、灯亮隐藏。
 - 画图存在页面的 localStorage，按票和级别分开；导出的 JSON（`tidemark/manual-annotations` v1）存进「下载」并复制到剪贴板，作为用户纠正结构的证据。

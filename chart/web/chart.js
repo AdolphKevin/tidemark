@@ -5,7 +5,7 @@
   "use strict";
 
   const LW = window.LightweightCharts;
-  const LEVELS = ["1d", "30m", "5m"];
+  const LEVELS = ["1d", "30m", "15m", "5m"];
   const MA_PERIODS = ["5", "10", "20", "250"];
   const C = {
     bg: "#17181a",

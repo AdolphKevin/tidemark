@@ -76,7 +76,7 @@ struct TidemarkCLI {
                 }
                 guard let document = try JSONSerialization.jsonObject(with: view) as? [String: Any],
                       let levels = document["levels"] as? [String: [String: Any]],
-                      levels.count == 3 else { throw CommandError("结构数据格式无效") }
+                      !levels.isEmpty else { throw CommandError("结构数据格式无效") }
                 let failures = levels.values.filter { $0["error"] != nil }.count
                 if failures < levels.count { successes += 1 }
                 partial = partial || failures > 0

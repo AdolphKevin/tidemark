@@ -3,9 +3,17 @@ import Foundation
 enum Period: String, CaseIterable, Encodable {
     case daily = "1d"
     case thirtyMinutes = "30m"
+    case fifteenMinutes = "15m"
     case fiveMinutes = "5m"
 
-    var minutes: Int { self == .thirtyMinutes ? 30 : 5 }
+    var minutes: Int {
+        switch self {
+        case .daily: return 0
+        case .thirtyMinutes: return 30
+        case .fifteenMinutes: return 15
+        case .fiveMinutes: return 5
+        }
+    }
 }
 
 struct Instrument {

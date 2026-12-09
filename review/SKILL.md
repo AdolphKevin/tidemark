@@ -1,6 +1,6 @@
 ---
 name: tidemark-review
-description: 复盘自选：用 tidemark-cli 读各票日线、30 分、5 分的笔、线段、中枢，给一屏结论、买入区间和到价提醒价。用户说“复盘”“复盘自选”“看看结构”时使用。
+description: 复盘自选：用 tidemark-cli 读各票日线、30 分、15 分、5 分的笔、线段、中枢，给一屏结论、买入区间和到价提醒价。用户说“复盘”“复盘自选”“看看结构”时使用。
 ---
 
 # 复盘自选
@@ -24,7 +24,7 @@ tidemark-cli structure --watchlist > ~/Library/Application\ Support/Tidemark/Rev
 - 默认输出里，每个级别有最近 6 笔、2 段、3 个中枢、4 个分型，以及最新一根的均线和 MACD。要看更长的走势，运行 `tidemark-cli structure <代码> --full --cached`。它读刚算好的完整数据，`bars` 每根是 `[时间, 开, 高, 低, 收, 量]`。
 - 收盘前运行时，各级别只算到最近一根已收盘的 K 线。
 
-完成标准：每只自选的三个级别都截到 T，日线 `last_time` 为 T，分钟为 T 15:00；做不到的写明原因。
+完成标准：每只自选的四个级别都截到 T，日线 `last_time` 为 T，分钟为 T 15:00；做不到的写明原因。
 
 ## 2. 对上一篇
 

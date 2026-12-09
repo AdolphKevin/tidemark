@@ -97,7 +97,7 @@ public final class StructureService: Sendable {
             let messages = Period.allCases.compactMap { period in
                 status.levels[period.rawValue]?.error.map { "\(period.rawValue) \($0)" }
             }
-            throw StructureError("三个级别都计算失败。\(messages.joined(separator: "；"))")
+            throw StructureError("所有级别都计算失败。\(messages.joined(separator: "；"))")
         }
         try cache.writeData(data, as: viewKey(instrument))
         return data
