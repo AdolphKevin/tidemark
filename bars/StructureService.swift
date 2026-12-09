@@ -36,6 +36,29 @@ public final class StructureService: Sendable {
         return cache.data(viewKey(instrument))
     }
 
+    /// 上次算好的结构之后的最新 K 线（含还没收盘的一根）接到这个级别后面，返回 Rust 算好的 `{bars, ma, macd}`。
+    /// 结构不重算，也不写缓存；日线取腾讯日 K 线，分钟取腾讯分钟线，复权沿用上次计算的除权资料。
+    public func live(symbol: String, level key: String, view: Data) async throws -> Data {
+        guard let instrument = Instrument(symbol), let period = Period(rawValue: key) else {
+            throw StructureError("代码 \(symbol) 不支持结构")
+        }
+        let frozen = try JSONDecoder().decode(ComputedView.self, from: view).levels[key]?.bars ?? []
+        guard let last = frozen.last?.time else { throw StructureError("这个级别没有算好的 K 线") }
+        let http = MarketHTTP()
+        defer { http.session.finishTasksAndInvalidate() }
+        let tencent = TencentBars(http: http)
+        let window = try await (period == .daily
+            ? tencent.dailyGap(instrument, from: last, through: MarketTime.day(Date()))
+            : tencent.minutes(instrument, period: period))
+        let snapshot: SinaRights.Snapshot? = instrument.kind == .index ? nil : cache.read("\(instrument.symbol)-rights.json")
+        return try RustStructure.live(.init(period: period, bars: frozen, tail: window.bars, rights: snapshot?.rights))
+    }
+
+    private struct ComputedView: Decodable {
+        struct Level: Decodable { let bars: [Bar] }
+        let levels: [String: Level]
+    }
+
     private struct Window: Codable {
         var bars: [Bar]
         var name: String?

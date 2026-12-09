@@ -68,6 +68,12 @@ final class StructureCenter {
         }
     }
 
+    /// 最新 K 线接到上次算好的结构后面（结构不重算），返回这个级别的 `{bars, ma, macd}`。
+    func live(_ symbol: String, level: String, view: Data) async throws -> Data {
+        let service = self.service
+        return try await Task.detached { try await service.live(symbol: symbol, level: level, view: view) }.value
+    }
+
     /// 在后台排队重算这些票（不支持结构的跳过，已在队列里的不重复排）。
     func enqueue(_ securities: [Security]) {
         let waiting = Set(queue.map(\.symbol))

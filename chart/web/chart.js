@@ -1,6 +1,7 @@
 // 潮痕结构窗口：K 线、均线、成交量、MACD、笔、线段、中枢，以及手画结构、选中调整与导出。分型不在图上标出。
 // 数据由 TidemarkChart.load(payload) 注入（tidemark/structure-view v1）；不在 tidemark 里（直接用浏览器打开）时读 sample/payload.js。
-// 与 Swift 的消息：window.webkit.messageHandlers.tidemark.postMessage({type: "ready" | "recompute" | "export", ...})。
+// 与 Swift 的消息：window.webkit.messageHandlers.tidemark.postMessage({type: "ready" | "recompute" | "export" | "level", ...})。
+// 最新 K 线由 TidemarkChart.updateLevel(级别, {bars, ma, macd}) 接在结构后面，结构不变；setLiveNote 写取数失败的原因。
 (() => {
   "use strict";
 
@@ -59,6 +60,8 @@
     bars: [],
     index: new Map(),
     precision: 2,
+    liveAt: null,     // 最新 K 线上次更新的时间（本机时间）
+    liveNote: null,   // 最新 K 线没取到的原因
   };
 
   // ---------- 时间：按北京时间当作 UTC 显示 ----------
@@ -409,6 +412,8 @@
       return;
     }
     state.payload = payload;
+    state.liveAt = null;
+    state.liveNote = null;
     setStatus(null);
     state.precision = Number.isInteger(payload.precision) ? payload.precision : 2;
     const minMove = Number((10 ** -state.precision).toFixed(state.precision));
@@ -429,20 +434,8 @@
     state.snap = null;
     state.selected = null;
     state.drag = null;
-    state.bars = lv.bars.map(([t, open, high, low, close, vol]) => ({ t, time: toEpoch(t), open, high, low, close, vol }));
-    state.index = new Map(state.bars.map((b, i) => [b.t, i]));
-
     chart.applyOptions({ timeScale: { timeVisible: key !== "1d", secondsVisible: false } });
-    candles.setData(state.bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
-    for (const n of MA_PERIODS) {
-      const values = (lv.ma && lv.ma[n]) || [];
-      maSeries[n].setData(state.bars.map((b, i) => (Number.isFinite(values[i]) ? { time: b.time, value: values[i] } : { time: b.time })));
-    }
-    volumeSeries.setData(state.bars.map(b => ({ time: b.time, value: b.vol, color: b.close >= b.open ? C.redSoft : C.greenSoft })));
-    const m = lv.macd || { dif: [], dea: [], hist: [] };
-    macdHist.setData(state.bars.map((b, i) => (Number.isFinite(m.hist[i]) ? { time: b.time, value: m.hist[i], color: m.hist[i] >= 0 ? C.redSoft : C.greenSoft } : { time: b.time })));
-    difSeries.setData(state.bars.map((b, i) => (Number.isFinite(m.dif[i]) ? { time: b.time, value: m.dif[i] } : { time: b.time })));
-    deaSeries.setData(state.bars.map((b, i) => (Number.isFinite(m.dea[i]) ? { time: b.time, value: m.dea[i] } : { time: b.time })));
+    setSeries(lv);
 
     setStatus(lv.error ? `${lv.label || key}：${lv.error}` : null);
 
@@ -458,6 +451,52 @@
     renderHint();
     renderSelectionBar();
     overlay.refresh();
+    post({ type: "level", level: key });
+  }
+
+  // K 线、均线、成交量、MACD 的数据；结构和画图由 overlay 按时间画，不在这里
+  function setSeries(lv) {
+    state.bars = lv.bars.map(([t, open, high, low, close, vol]) => ({ t, time: toEpoch(t), open, high, low, close, vol }));
+    state.index = new Map(state.bars.map((b, i) => [b.t, i]));
+    candles.setData(state.bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+    for (const n of MA_PERIODS) {
+      const values = (lv.ma && lv.ma[n]) || [];
+      maSeries[n].setData(state.bars.map((b, i) => (Number.isFinite(values[i]) ? { time: b.time, value: values[i] } : { time: b.time })));
+    }
+    volumeSeries.setData(state.bars.map(b => ({ time: b.time, value: b.vol, color: b.close >= b.open ? C.redSoft : C.greenSoft })));
+    const m = lv.macd || { dif: [], dea: [], hist: [] };
+    macdHist.setData(state.bars.map((b, i) => (Number.isFinite(m.hist[i]) ? { time: b.time, value: m.hist[i], color: m.hist[i] >= 0 ? C.redSoft : C.greenSoft } : { time: b.time })));
+    difSeries.setData(state.bars.map((b, i) => (Number.isFinite(m.dif[i]) ? { time: b.time, value: m.dif[i] } : { time: b.time })));
+    deaSeries.setData(state.bars.map((b, i) => (Number.isFinite(m.dea[i]) ? { time: b.time, value: m.dea[i] } : { time: b.time })));
+  }
+
+  // 最新 K 线：替换这个级别的 K 线和指标，结构、画图、选中和看的位置都不动；看着最右边时跟着新 K 线往右走
+  function updateLevel(key, live) {
+    const lv = state.payload && state.payload.levels[key];
+    if (!lv || lv.error || !live || !Array.isArray(live.bars)) return;
+    lv.bars = live.bars;
+    lv.ma = live.ma;
+    lv.macd = live.macd;
+    state.liveAt = new Date();
+    if (key === LEVELS.find(k => state.payload.levels[k] && state.payload.levels[k].bars.length >= 2)) renderHeader();
+    if (key !== state.level) return;
+    const before = state.bars.length;
+    const range = chart.timeScale().getVisibleLogicalRange();
+    setSeries(lv);
+    const added = state.bars.length - before;
+    if (range) {
+      const shift = range.to >= before - 1 ? added : 0;
+      chart.timeScale().setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
+    }
+    renderMeta();
+    if (state.hover == null) renderLegend(state.bars.length - 1);
+    renderInfo();
+    overlay.refresh();
+  }
+
+  function setLiveNote(text) {
+    state.liveNote = text || null;
+    if (state.payload && level()) renderMeta();
   }
 
   function renderHeader() {
@@ -499,7 +538,10 @@
     const lv = level();
     const adj = lv.adjustment === "qfq" ? "前复权" : "未复权";
     const forming = (lv.zones || []).some(z => z.forming) ? " · 虚线框是中枢候选：三笔重叠，等同向出中枢" : "";
-    $("meta").textContent = `${adj} · 计算于 ${state.payload.computed_at || "—"}${forming}`;
+    const at = state.liveAt;
+    const live = state.liveNote ? ` · ${state.liveNote}`
+      : at ? ` · K 线更新于 ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}` : "";
+    $("meta").textContent = `${adj} · 结构计算于 ${state.payload.computed_at || "—"}${live}${forming}`;
   }
 
   // 左上角只留均线的数值，兼作均线颜色的图例
@@ -1080,7 +1122,7 @@
     if (!post({ type: "recompute", symbol: state.payload && state.payload.symbol })) toast("原型里不能重算，接进 tidemark 后可用");
   });
 
-  window.TidemarkChart = { load, setStructureVisible, setMAVisible, setStatus, toast };
+  window.TidemarkChart = { load, updateLevel, setLiveNote, setStructureVisible, setMAVisible, setStatus, toast };
   setMAVisible(true);
   $("toggle-structure").classList.add("on");
   setTool("view");

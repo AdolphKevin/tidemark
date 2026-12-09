@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use chrono::NaiveDateTime;
 use czsc_core::{
     analyze_bars,
     objects::{
@@ -37,6 +38,16 @@ struct ViewInput {
     levels: BTreeMap<Period, LevelInput>,
     rights: Option<Rights>,
     rights_error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LiveInput {
+    period: Period,
+    /// The level's bars from the last computed view, already adjusted.
+    bars: Vec<Row>,
+    /// Latest raw bars from the provider, the forming bar included.
+    tail: Vec<Row>,
+    rights: Option<Rights>,
 }
 
 #[derive(Deserialize)]
@@ -219,6 +230,36 @@ fn build_level(
     }))
 }
 
+/// Append bars newer than the last computed view, the forming bar included, and
+/// recompute moving averages and MACD. Structure stays as last computed.
+fn extend_level(input: LiveInput) -> Result<Value, String> {
+    let frozen = closed_bars(input.bars, input.period, NaiveDateTime::MAX)?;
+    let last = frozen
+        .last()
+        .ok_or_else(|| "这个级别没有算好的 K 线".to_owned())?
+        .end;
+    let tail = closed_bars(input.tail, input.period, NaiveDateTime::MAX)?;
+    let first = tail
+        .first()
+        .ok_or_else(|| "没有取到最新 K 线".to_owned())?
+        .end;
+    if first > last {
+        return Err("最新 K 线和上次计算之间有断档，点「重算」后接上".into());
+    }
+    let fresh: Vec<Bar> = tail.into_iter().filter(|bar| bar.end > last).collect();
+    if let (Some(rights), Some(newest)) = (&input.rights, fresh.last())
+        && rights.has_event_between(last.date(), newest.end.date())
+    {
+        return Err("上次计算之后有除权，点「重算」后显示最新 K 线".into());
+    }
+    let mut bars = frozen;
+    bars.extend(fresh);
+    Ok(json!({
+        "ma": indicators::moving_averages(&bars), "macd": indicators::macd(&bars),
+        "bars": bars.into_iter().map(|bar| bar.row).collect::<Vec<_>>()
+    }))
+}
+
 fn convert<T: for<'de> Deserialize<'de>>(
     input: *const c_char,
     compute: impl FnOnce(T) -> Result<Value, String>,
@@ -264,10 +305,89 @@ pub unsafe extern "C" fn tidemark_bars_prepare(input: *const c_char) -> *mut c_c
 }
 
 /// # Safety
+/// Input is null or a valid NUL-terminated UTF-8 JSON string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tidemark_structure_live(input: *const c_char) -> *mut c_char {
+    convert(input, extend_level)
+}
+
+/// # Safety
 /// Output is null or a pointer returned by the library, released at most once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tidemark_structure_free(output: *mut c_char) {
     if !output.is_null() {
         drop(unsafe { CString::from_raw(output) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(time: &str, close: f64) -> Value {
+        json!([time, close, close + 0.1, close - 0.1, close, 100.0])
+    }
+
+    fn live(bars: Vec<Value>, tail: Vec<Value>, rights: Value) -> Result<Value, String> {
+        extend_level(
+            serde_json::from_value(json!({
+                "period": "30m", "bars": bars, "tail": tail, "rights": rights
+            }))
+            .unwrap(),
+        )
+    }
+
+    fn times(result: &Value) -> Vec<&str> {
+        result["bars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bar| bar[0].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn appends_bars_after_the_computed_view_including_the_forming_one() {
+        let frozen = vec![row("2026-12-08 14:30", 10.0), row("2026-12-08 15:00", 10.2)];
+        let tail = vec![
+            row("2026-12-08 15:00", 99.0),
+            row("2026-12-09 10:00", 10.4),
+            row("2026-12-09 10:30", 10.6),
+        ];
+        let result = live(frozen, tail, Value::Null).unwrap();
+        assert_eq!(
+            times(&result),
+            ["2026-12-08 14:30", "2026-12-08 15:00", "2026-12-09 10:00", "2026-12-09 10:30"]
+        );
+        // The computed bars stay as they were; only newer bars come from the tail.
+        assert_eq!(result["bars"][1][4], 10.2);
+        assert_eq!(result["ma"]["5"].as_array().unwrap().len(), 4);
+        assert_eq!(result["macd"]["dif"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn refuses_a_gap_between_the_view_and_the_latest_bars() {
+        let frozen = vec![row("2026-12-01 15:00", 10.0)];
+        let tail = vec![row("2026-12-09 10:00", 10.4)];
+        let error = live(frozen, tail, Value::Null).unwrap_err();
+        assert!(error.contains("断档"), "{error}");
+    }
+
+    #[test]
+    fn refuses_bars_across_a_new_ex_rights_day() {
+        let frozen = vec![row("2026-12-08 15:00", 10.0)];
+        let tail = vec![row("2026-12-08 15:00", 10.0), row("2026-12-09 10:00", 9.0)];
+        let rights = json!({
+            "factors": [],
+            "dividends": [{"day": "2026-12-09", "cash": 1.0, "shares": 0.0}]
+        });
+        let error = live(frozen.clone(), tail.clone(), rights).unwrap_err();
+        assert!(error.contains("除权"), "{error}");
+
+        let earlier = json!({
+            "factors": [{"day": "2026-01-02", "factor": 1.0}, {"day": "2026-06-01", "factor": 1.2}],
+            "dividends": [{"day": "2026-12-08", "cash": 1.0, "shares": 0.0}]
+        });
+        assert_eq!(times(&live(frozen, tail, earlier).unwrap()).len(), 2);
     }
 }

@@ -60,6 +60,20 @@ pub struct Rights {
     pub dividends: Vec<Dividend>,
 }
 
+impl Rights {
+    /// Whether an ex-rights day falls in (after, through]: bars on both sides of it
+    /// need a different forward-adjustment ratio.
+    pub fn has_event_between(&self, after: NaiveDate, through: NaiveDate) -> bool {
+        let within = |day: NaiveDate| after < day && day <= through;
+        let mut factors: Vec<&Factor> = self.factors.iter().collect();
+        factors.sort_by_key(|factor| factor.day);
+        factors.windows(2).any(|pair| {
+            (pair[0].factor != pair[1].factor || pair[0].fund != pair[1].fund)
+                && within(pair[1].day)
+        }) || self.dividends.iter().any(|dividend| within(dividend.day))
+    }
+}
+
 pub struct Step {
     day: NaiveDate,
     ratio: Result<f64, String>,

@@ -25,6 +25,13 @@ enum RustStructure {
         let marketTime: String
     }
 
+    struct Live: Encodable {
+        let period: Period
+        let bars: [Bar]
+        let tail: [Bar]
+        let rights: Rights?
+    }
+
     private struct Prepared: Decodable { let bars: [Bar] }
     private struct Failure: Decodable { let error: String }
 
@@ -37,6 +44,8 @@ enum RustStructure {
     }
 
     static func compute(_ input: Input) throws -> Data { try call(tidemark_structure_compute, input: input) }
+
+    static func live(_ input: Live) throws -> Data { try call(tidemark_structure_live, input: input) }
 
     private static func call<T: Encodable>(
         _ function: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?,

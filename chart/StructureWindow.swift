@@ -4,6 +4,7 @@ import WebKit
 
 /// 一只票的结构窗口：原生窗口里嵌入 chart/web 的图表页（K 线、均线、成交量、MACD、笔、线段、中枢、画图与导出）。
 /// 打开时先显示上次算好的结果；没有就算一次。页面里点「重算」、导出画图都通过消息回到这里处理。
+/// 结构只在重算时更新；窗口开着时每 5 秒取一次正在看的级别和日线的最新 K 线，接在结构后面显示（均线、MACD 跟着算）。
 /// Tab 由页面自己处理；Caps Lock 的灯由这里读系统状态告诉页面：灯灭显示结构，灯亮隐藏。
 @MainActor
 final class StructureWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
@@ -13,6 +14,18 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
     private var pageReady = false
     private var hasView = false
     private var pending: Data?
+    /// 页面上正在显示的结构；最新 K 线接在它后面。
+    private var view: Data?
+    /// 每次换上新的结构加一，取回来时结构已换掉的最新 K 线丢掉不用。
+    private var generation = 0
+    private var level = "30m"
+    /// 换上这份结构之后取过最新 K 线的级别：休市时每个级别只取一次。
+    private var liveFetched: Set<String> = []
+    private var liveInFlight = false
+    /// 取数途中切了级别或换了结构：这次取完马上再取一次。
+    private var liveAgain = false
+    private var liveTimer: Timer?
+    private static let liveInterval: TimeInterval = 5
     private var flagsMonitor: Any?
     private var observers: [NSObjectProtocol] = []
     var onClose: (() -> Void)?
@@ -107,6 +120,11 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
             }
         case "recompute":
             recompute()
+        case "level":
+            if let key = message["level"] as? String, key != level {
+                level = key
+                refreshLive()
+            }
         case "export":
             export(fileName: message["fileName"] as? String, json: message["json"] as? String)
         default:
@@ -121,8 +139,70 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
         }
         guard let json = String(data: data, encoding: .utf8) else { return }
         hasView = true
+        view = data
+        generation += 1
+        liveFetched = []
         webView.callAsyncJavaScript("TidemarkChart.load(JSON.parse(payload))",
                                     arguments: ["payload": json], in: nil, in: .page, completionHandler: nil)
+        startLive()
+    }
+
+    // MARK: - 最新 K 线
+
+    private func startLive() {
+        if liveTimer == nil {
+            liveTimer = Timer.scheduledTimer(withTimeInterval: Self.liveInterval, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshLive(again: false) }
+            }
+        }
+        refreshLive()
+    }
+
+    /// 交易时段（含收盘后 90 秒，拿到收盘那一根）每次都取；休市时每个级别只取一次。窗口被遮住或缩到程序坞时不取。
+    /// 正在取时，定时器这一拍跳过；切级别、换结构、窗口露出来时等这次取完马上再取。
+    private func refreshLive(again: Bool = true) {
+        if liveInFlight {
+            if again { liveAgain = true }
+            return
+        }
+        guard let view, pageReady, window?.occlusionState.contains(.visible) == true else { return }
+        let now = Date()
+        let trading = MarketClock.isTradingTime(now) || MarketClock.isTradingTime(now.addingTimeInterval(-90))
+        let keys = (level == "1d" ? ["1d"] : [level, "1d"]).filter { trading || !liveFetched.contains($0) }
+        guard !keys.isEmpty else { return }
+        liveInFlight = true
+        let symbol = security.symbol
+        let generation = self.generation
+        Task { [weak self, center] in
+            var note: String?
+            for key in keys {
+                do {
+                    let data = try await center.live(symbol, level: key, view: view)
+                    guard let self, self.generation == generation else { break }
+                    self.liveFetched.insert(key)
+                    if let json = String(data: data, encoding: .utf8) {
+                        self.liveCall("TidemarkChart.updateLevel(key, JSON.parse(payload))",
+                                      ["key": key, "payload": json])
+                    }
+                } catch {
+                    if key == keys.first { note = StructureCenter.message(for: error) }
+                }
+            }
+            guard let self else { return }
+            self.liveInFlight = false
+            if self.generation == generation {
+                self.liveCall("TidemarkChart.setLiveNote(text)", ["text": note.map { "最新 K 线没取到：" + $0 } ?? NSNull()])
+            }
+            if self.liveAgain {
+                self.liveAgain = false
+                self.refreshLive()
+            }
+        }
+    }
+
+    private func liveCall(_ script: String, _ arguments: [String: Any]) {
+        guard pageReady else { return }
+        webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page, completionHandler: nil)
     }
 
     private func status(_ text: String?) {
@@ -220,7 +300,13 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
         syncCapsLock()
     }
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        refreshLive()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        liveTimer?.invalidate()
+        liveTimer = nil
         if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
         flagsMonitor = nil
         observers.forEach(NotificationCenter.default.removeObserver)
