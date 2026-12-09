@@ -80,35 +80,35 @@ final class StatusController: NSObject, NSMenuDelegate {
     /// 注册隐藏行情的全局快捷键；先注销旧的，再按设置注册新的。
     private func registerHotKey() {
         hotKey = nil
-        hotKeyProblem = nil
-        let choice = settings.hotKey
-        guard let keyCode = choice.keyCode else { return }
-        hotKey = GlobalHotKey(keyCode: keyCode, modifiers: HotKeyChoice.carbonModifiers) { [weak self] in
-            self?.toggleHideQuotes()
-        }
-        if hotKey == nil {
-            hotKeyProblem = "\(choice.title) 已被其他程序占用，请换一个"
-            NSLog("潮痕：全局快捷键 %@ 注册失败", choice.title)
-        } else {
-            NSLog("潮痕：全局快捷键 %@ 已注册", choice.title)
-        }
+        (hotKey, hotKeyProblem) = register(settings.hotKey, name: "隐藏快捷键") { [weak self] in self?.toggleHideQuotes() }
     }
 
     /// 注册展开、收起下拉菜单的全局快捷键；先注销旧的，再按设置注册新的。
     private func registerMenuHotKey() {
         menuHotKey = nil
-        menuHotKeyProblem = nil
-        let choice = settings.menuHotKey
-        guard let keyCode = choice.keyCode else { return }
-        menuHotKey = GlobalHotKey(keyCode: keyCode, modifiers: MenuHotKeyChoice.carbonModifiers) { [weak self] in
-            self?.toggleMenu()
+        (menuHotKey, menuHotKeyProblem) = register(settings.menuHotKey, name: "展开菜单快捷键") { [weak self] in self?.toggleMenu() }
+    }
+
+    /// 关闭时什么也不注册；没注册上（被别的程序占用）时返回说明。录快捷键期间不注册。
+    private func register(_ shortcut: Shortcut?, name: String,
+                          action: @escaping @MainActor () -> Void) -> (GlobalHotKey?, String?) {
+        guard let shortcut, !hotKeysSuspended else { return (nil, nil) }
+        guard let hotKey = GlobalHotKey(keyCode: UInt32(shortcut.keyCode), modifiers: shortcut.carbonModifiers, action: action) else {
+            NSLog("潮痕：%@ %@ 注册失败", name, shortcut.displayTitle)
+            return (nil, "\(shortcut.displayTitle) 已被其他程序占用，请换一个")
         }
-        if menuHotKey == nil {
-            menuHotKeyProblem = "\(choice.title) 已被其他程序占用，请换一个"
-            NSLog("潮痕：展开菜单快捷键 %@ 注册失败", choice.title)
-        } else {
-            NSLog("潮痕：展开菜单快捷键 %@ 已注册", choice.title)
-        }
+        NSLog("潮痕：%@ %@ 已注册", name, shortcut.displayTitle)
+        return (hotKey, nil)
+    }
+
+    /// 设置窗口录快捷键时先注销两个全局快捷键：不然按下现有的组合会被它们截走，窗口收不到。录完再注册回来。
+    private var hotKeysSuspended = false
+
+    private func suspendHotKeys(_ suspended: Bool) {
+        guard suspended != hotKeysSuspended else { return }
+        hotKeysSuspended = suspended
+        registerHotKey()
+        registerMenuHotKey()
     }
 
     /// 菜单没开就展开，开着就收起。展开放到下一轮主循环：菜单打开后会一直占着主循环到关上，
@@ -273,12 +273,23 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     // MARK: - 下拉菜单
 
+    /// 菜单开着时系统不把全局快捷键交给潮痕，而是存着、等菜单关上再交（2026-12-09 实测：开着时按三下，
+    /// 要按三次 Esc，每关一次存着的那下又把菜单打开）。所以打开时先注销展开菜单的快捷键，让这个组合作为
+    /// 普通按键到菜单里，由隐藏的「收起菜单」项接住；关上后再注册回来。
     func menuWillOpen(_ menu: NSMenu) {
-        if menu === self.menu { menuIsOpen = true }
+        guard menu === self.menu else { return }
+        menuIsOpen = true
+        menuHotKey = nil
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        if menu === self.menu { menuIsOpen = false }
+        guard menu === self.menu else { return }
+        menuIsOpen = false
+        registerMenuHotKey()
+    }
+
+    @objc private func closeMenu() {
+        // 选中菜单项后菜单自己会关上，这里不用做什么。
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -347,17 +358,25 @@ final class StatusController: NSObject, NSMenuDelegate {
                 menu.addItem(item("通知权限已关闭，提醒弹不出来，点这里去系统设置开启", #selector(openNotificationSettings)))
             }
             if hotKeyProblem != nil {
-                menu.addItem(item("隐藏快捷键 \(settings.hotKey.title) 已被其他程序占用，点这里去设置里换一个",
+                menu.addItem(item("隐藏快捷键 \(settings.hotKey?.displayTitle ?? "") 已被其他程序占用，点这里去设置里换一个",
                                   #selector(showSettingsWindow)))
             }
             if menuHotKeyProblem != nil {
-                menu.addItem(item("展开菜单快捷键 \(settings.menuHotKey.title) 已被其他程序占用，点这里去设置里换一个",
+                menu.addItem(item("展开菜单快捷键 \(settings.menuHotKey?.displayTitle ?? "") 已被其他程序占用，点这里去设置里换一个",
                                   #selector(showSettingsWindow)))
             }
         }
 
         menu.addItem(.separator())
         menu.addItem(item("设置…", #selector(showSettingsWindow), key: ","))
+        // 看不见的一项，快捷键和展开菜单的一样：菜单开着时再按一次，由它收起菜单。
+        if let shortcut = settings.menuHotKey, let key = shortcut.menuKeyEquivalent {
+            let close = item("收起菜单", #selector(closeMenu), key: key)
+            close.keyEquivalentModifierMask = shortcut.menuModifierMask
+            close.isHidden = true
+            close.allowsKeyEquivalentWhenHidden = true
+            menu.addItem(close)
+        }
         let quit = NSMenuItem(title: "退出潮痕", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
@@ -551,7 +570,8 @@ final class StatusController: NSObject, NSMenuDelegate {
                 load: { [settings] in settings.preferences },
                 save: { [weak self] prefs in self?.savePreferences(prefs) },
                 hotKeyProblem: { [weak self] in self?.hotKeyProblem },
-                menuHotKeyProblem: { [weak self] in self?.menuHotKeyProblem })
+                menuHotKeyProblem: { [weak self] in self?.menuHotKeyProblem },
+                suspendHotKeys: { [weak self] suspended in self?.suspendHotKeys(suspended) })
             settingsWindow = SettingsWindowController(model: SettingsModel(access: access))
         }
         settingsWindow?.present()

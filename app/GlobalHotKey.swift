@@ -1,65 +1,61 @@
 import AppKit
 import Carbon.HIToolbox
+import TidemarkCore
 
-/// 隐藏行情的全局快捷键可选项。都用 ⌃⌥⌘ 组合，很少和别的程序冲突。
-enum HotKeyChoice: String, CaseIterable {
-    case controlOptionCommandH, controlOptionCommandJ, controlOptionCommandK, off
-
-    var letter: String? {
-        switch self {
-        case .controlOptionCommandH: return "h"
-        case .controlOptionCommandJ: return "j"
-        case .controlOptionCommandK: return "k"
-        case .off: return nil
+/// 按当前键盘布局取按键上的字，快捷键显示成用户键盘上看到的样子（AZERTY 键盘上 kVK_ANSI_Q 是 A）。
+enum KeyboardLayout {
+    static func name(for keyCode: Int) -> String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
+        var deadKeys: UInt32 = 0
+        var length = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        let status = data.withUnsafeBytes { bytes -> OSStatus in
+            guard let layout = bytes.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return -1 }
+            return UCKeyTranslate(layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                                  OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeys, chars.count, &length, &chars)
         }
+        guard status == noErr, length > 0 else { return nil }
+        let text = String(utf16CodeUnits: chars, count: length).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text.uppercased()
     }
-
-    var keyCode: UInt32? {
-        switch self {
-        case .controlOptionCommandH: return UInt32(kVK_ANSI_H)
-        case .controlOptionCommandJ: return UInt32(kVK_ANSI_J)
-        case .controlOptionCommandK: return UInt32(kVK_ANSI_K)
-        case .off: return nil
-        }
-    }
-
-    var title: String {
-        guard let letter else { return "关闭" }
-        return "⌃⌥⌘" + letter.uppercased()
-    }
-
-    static let carbonModifiers = UInt32(controlKey | optionKey | cmdKey)
 }
 
-/// 展开、收起下拉菜单的全局快捷键可选项（用户 2026-12-09 要求，默认 ⌃⌥H）。
-/// 用 ⌃⌥ 组合，和隐藏行情的 ⌃⌥⌘ 组合分开，同一个字母也不冲突。
-enum MenuHotKeyChoice: String, CaseIterable {
-    case controlOptionH, controlOptionJ, controlOptionK, off
+extension Shortcut {
+    /// 按当前键盘布局显示，如「⌃⌥H」。
+    var displayTitle: String { title(keyName: KeyboardLayout.name(for:)) }
 
-    var letter: String? {
-        switch self {
-        case .controlOptionH: return "h"
-        case .controlOptionJ: return "j"
-        case .controlOptionK: return "k"
-        case .off: return nil
-        }
+    /// 作为菜单项快捷键时的字符：字母、数字、符号键按当前布局取小写字符，功能键、方向键等用系统的功能键字符。
+    /// 取不到时为 nil，菜单里就不放「收起菜单」这一项。
+    var menuKeyEquivalent: String? {
+        if let special = Self.menuSpecialKeys[keyCode] { return String(Character(UnicodeScalar(special)!)) }
+        return KeyboardLayout.name(for: keyCode)?.lowercased()
     }
 
-    var keyCode: UInt32? {
-        switch self {
-        case .controlOptionH: return UInt32(kVK_ANSI_H)
-        case .controlOptionJ: return UInt32(kVK_ANSI_J)
-        case .controlOptionK: return UInt32(kVK_ANSI_K)
-        case .off: return nil
-        }
+    var menuModifierMask: NSEvent.ModifierFlags {
+        var flags: NSEvent.ModifierFlags = []
+        if modifiers.contains(.control) { flags.insert(.control) }
+        if modifiers.contains(.option) { flags.insert(.option) }
+        if modifiers.contains(.shift) { flags.insert(.shift) }
+        if modifiers.contains(.command) { flags.insert(.command) }
+        return flags
     }
 
-    var title: String {
-        guard let letter else { return "关闭" }
-        return "⌃⌥" + letter.uppercased()
-    }
-
-    static let carbonModifiers = UInt32(controlKey | optionKey)
+    private static let menuSpecialKeys: [Int: Int] = {
+        var keys: [Int: Int] = [
+            kVK_Space: 0x20, kVK_Return: 0x0D, kVK_Tab: 0x09, kVK_Delete: 0x08, kVK_ForwardDelete: NSDeleteFunctionKey,
+            kVK_LeftArrow: NSLeftArrowFunctionKey, kVK_RightArrow: NSRightArrowFunctionKey,
+            kVK_UpArrow: NSUpArrowFunctionKey, kVK_DownArrow: NSDownArrowFunctionKey,
+            kVK_Home: NSHomeFunctionKey, kVK_End: NSEndFunctionKey,
+            kVK_PageUp: NSPageUpFunctionKey, kVK_PageDown: NSPageDownFunctionKey,
+        ]
+        let fKeys = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                     kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
+        for (index, key) in fKeys.enumerated() { keys[key] = NSF1FunctionKey + index }
+        return keys
+    }()
 }
 
 /// 用 Carbon 的 RegisterEventHotKey 注册系统级快捷键，不需要辅助功能权限。

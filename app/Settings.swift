@@ -9,7 +9,7 @@ final class Settings {
     /// 改名前（看盘，local.kanpan）存设置的偏好设置域。
     private static let legacyDomain = "local.kanpan"
     private static let keys = ["watchlist", "nameStyle", "colorStyle", "rapidEnabled", "rapidMinutes",
-                               "rapidPercent", "alertSound", "hotKey", "menuHotKey", "refreshSeconds", "hideQuotes", "appIcon"]
+                               "rapidPercent", "alertSound", "hotKey", "menuHotKey", "hideShortcut", "menuShortcut", "refreshSeconds", "hideQuotes", "appIcon"]
 
     init() {
         migrateLegacyDefaults()
@@ -83,15 +83,27 @@ final class Settings {
         set { defaults.set(newValue, forKey: "alertSound") }
     }
 
-    var hotKey: HotKeyChoice {
-        get { defaults.string(forKey: "hotKey").flatMap(HotKeyChoice.init(rawValue:)) ?? .controlOptionCommandH }
-        set { defaults.set(newValue.rawValue, forKey: "hotKey") }
+    /// 隐藏行情的全局快捷键，默认 ⌃⌥⌘H；nil 是关闭。
+    var hotKey: Shortcut? {
+        get { shortcut(key: "hideShortcut", legacyKey: "hotKey", fallback: .defaultHide) }
+        set { defaults.set(Shortcut.storageValue(newValue), forKey: "hideShortcut") }
     }
 
-    /// 展开、收起下拉菜单的全局快捷键，默认 ⌃⌥H。
-    var menuHotKey: MenuHotKeyChoice {
-        get { defaults.string(forKey: "menuHotKey").flatMap(MenuHotKeyChoice.init(rawValue:)) ?? .controlOptionH }
-        set { defaults.set(newValue.rawValue, forKey: "menuHotKey") }
+    /// 展开、收起下拉菜单的全局快捷键，默认 ⌃⌥H；nil 是关闭。
+    var menuHotKey: Shortcut? {
+        get { shortcut(key: "menuShortcut", legacyKey: "menuHotKey", fallback: .defaultMenu) }
+        set { defaults.set(Shortcut.storageValue(newValue), forKey: "menuShortcut") }
+    }
+
+    /// 先读自定义的快捷键；没存过就换算只能选固定几项时存的选项名；都没有用默认值。
+    private func shortcut(key: String, legacyKey: String, fallback: Shortcut) -> Shortcut? {
+        var stored = Shortcut.stored(defaults.string(forKey: key))
+        if stored == .missing { stored = Shortcut.legacy(defaults.string(forKey: legacyKey)) }
+        switch stored {
+        case .on(let shortcut): return shortcut
+        case .off: return nil
+        case .missing: return fallback
+        }
     }
 
     static let refreshChoices = [3, 5, 10, 30]
