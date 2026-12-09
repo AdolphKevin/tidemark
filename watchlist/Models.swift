@@ -23,6 +23,36 @@ public struct Security: Codable, Hashable, Sendable {
     public var hasPriceAlert: Bool { alertRise != nil || alertFall != nil }
 }
 
+/// 下拉菜单里自选分成的两组，按代码判断：沪深京指数和通达信自编指数归「指数」，其余（个股、ETF、LOF）归「自选」。
+public enum WatchGroup: Sendable, CaseIterable {
+    case index
+    case security
+
+    public init(symbol: String) {
+        let symbol = symbol.lowercased()
+        if TdxIndexes.contains(symbol) || symbol.hasPrefix("tdx") {
+            self = .index
+            return
+        }
+        let code = symbol.dropFirst(2)
+        let isIndex: Bool
+        switch symbol.prefix(2) {
+        case "sh": isIndex = code.hasPrefix("000")   // 上证系列指数；沪市股票没有 000 开头的
+        case "sz": isIndex = code.hasPrefix("399")   // 深证系列指数
+        case "bj": isIndex = code.hasPrefix("899")   // 北证指数
+        default: isIndex = false
+        }
+        self = isIndex ? .index : .security
+    }
+
+    public var title: String {
+        switch self {
+        case .index: return "指数"
+        case .security: return "自选"
+        }
+    }
+}
+
 /// A 股的上市板块，按代码判断。指数、ETF、LOF、B 股和其他代码没有板块。
 /// 下拉菜单和自选管理窗口只给创业板、科创板、北交所画标记，主板不画。
 public enum ListingBoard: String, Sendable, CaseIterable {
@@ -79,12 +109,22 @@ extension Array where Element == Security {
         return list
     }
 
-    /// 在整个自选列表里上移（-1）或下移（+1）一位。
-    public func shifted(_ symbol: String, by offset: Int) -> [Security] {
-        guard let index = firstIndex(where: { $0.symbol == symbol }), indices.contains(index + offset) else { return self }
+    /// 在下拉菜单的同一组里上移（-1）或下移（+1）一位：和同组相邻的那只交换位置，跳过另一组的，
+    /// 保证每次移动在菜单里都看得到。已经到组的头或尾的，原样返回。
+    public func shiftedInGroup(_ symbol: String, by offset: Int) -> [Security] {
+        guard let index = firstIndex(where: { $0.symbol == symbol }) else { return self }
+        let group = WatchGroup(symbol: symbol)
+        let members = indices.filter { WatchGroup(symbol: self[$0].symbol) == group }
+        guard let position = members.firstIndex(of: index), members.indices.contains(position + offset) else { return self }
         var list = self
-        list.swapAt(index, index + offset)
+        list.swapAt(index, members[position + offset])
         return list
+    }
+
+    /// 是不是所在组的第一只。
+    public func isFirstInGroup(_ symbol: String) -> Bool {
+        let group = WatchGroup(symbol: symbol)
+        return first(where: { WatchGroup(symbol: $0.symbol) == group })?.symbol == symbol
     }
 
     /// 把搜索结果加到自选末尾。新加的默认不显示在菜单栏，要显示时再勾选。已在自选里的不重复添加。
@@ -116,9 +156,11 @@ public struct Quote: Equatable, Sendable {
     public let change: String
     public let changePercent: Double
     public let time: Date?
+    /// 当天累计成交额（元）；行情源没给时为 nil。下拉菜单的两市成交额用上证指数、深证成指的这一项。
+    public let amount: Double?
 
     public init(symbol: String, name: String, price: String, previousClose: String,
-                change: String, changePercent: Double, time: Date?) {
+                change: String, changePercent: Double, time: Date?, amount: Double? = nil) {
         self.symbol = symbol
         self.name = name
         self.price = price
@@ -126,6 +168,7 @@ public struct Quote: Equatable, Sendable {
         self.change = change
         self.changePercent = changePercent
         self.time = time
+        self.amount = amount
     }
 
     /// 停牌或开盘前，行情源给出的现价是 0。

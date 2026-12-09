@@ -3,7 +3,7 @@ import Foundation
 /// 腾讯财经行情接口 qt.gtimg.cn 的解析。
 ///
 /// 一条记录形如 `v_sh600519="1~贵州茅台~600519~1532.88~1513.00~...";`，字段以 `~` 分隔：
-/// 1 名称，3 现价，4 昨收，30 行情时间（北京时间 yyyyMMddHHmmss），31 涨跌额，32 涨跌幅。
+/// 1 名称，3 现价，4 昨收，30 行情时间（北京时间 yyyyMMddHHmmss），31 涨跌额，32 涨跌幅，37 成交额（万元）。
 public enum TencentQuotes {
     /// 每个请求最多带多少只。一次带太多接口会直接断开（实测 600 只正常、800 只失败），留足余量。
     public static let batchSize = 100
@@ -52,10 +52,65 @@ public enum TencentQuotes {
                 previousClose: fields[4],
                 change: fields[31],
                 changePercent: percent,
-                time: timeFormatter.date(from: fields[30])
+                time: timeFormatter.date(from: fields[30]),
+                amount: fields.count > 37 ? Double(fields[37]).map { $0 * 10_000 } : nil
             )
         }
         return quotes
+    }
+}
+
+/// 一个交易日里每分钟的累计成交额，用来和今天同一时刻比。
+public struct TurnoverDay: Equatable, Sendable {
+    /// 北京时间 yyyyMMdd。
+    public let date: String
+    /// 按时间先后：分钟（时分，如 1410 表示 14:10）和到这一分钟为止的累计成交额（元）。
+    public let minutes: [(minute: Int, amount: Double)]
+
+    public init(date: String, minutes: [(minute: Int, amount: Double)]) {
+        self.date = date
+        self.minutes = minutes
+    }
+
+    public static func == (lhs: TurnoverDay, rhs: TurnoverDay) -> Bool {
+        lhs.date == rhs.date && lhs.minutes.elementsEqual(rhs.minutes) { $0.minute == $1.minute && $0.amount == $1.amount }
+    }
+
+    /// 到这一分钟（含）为止的累计成交额；比第一分钟还早时为 nil。午休、收盘后按最后一分钟算。
+    public func amount(atOrBefore minute: Int) -> Double? {
+        minutes.last { $0.minute <= minute }?.amount
+    }
+
+    /// 全天成交额，也就是最后一分钟的累计值。
+    public var total: Double? { minutes.last?.amount }
+}
+
+/// 腾讯 5 日分时接口 web.ifzq.gtimg.cn/appstock/app/day/query 的解析。
+///
+/// 返回 `{"data":{"sh000001":{"data":[{"date":"20261209","data":["0930 3630.07 4134536 5650289833.00", …]}, …]}}}`，
+/// 最新的一天在前；每分钟一条，空格分隔：时分、价格、累计成交量、累计成交额（元）。
+/// 北证指数的分时没有成交额，解析出来那天是空的。
+public enum TencentMinutes {
+    public static func fiveDayURL(for symbol: String) -> URL? {
+        URL(string: "https://web.ifzq.gtimg.cn/appstock/app/day/query?code=" + symbol)
+    }
+
+    public static func parseFiveDay(_ data: Data, symbol: String) -> [TurnoverDay] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let all = root["data"] as? [String: Any],
+              let entry = all[symbol] as? [String: Any],
+              let days = entry["data"] as? [[String: Any]]
+        else { return [] }
+        return days.compactMap { day in
+            guard let date = day["date"] as? String, let rows = day["data"] as? [String] else { return nil }
+            let minutes: [(minute: Int, amount: Double)] = rows.compactMap { row in
+                let parts = row.split(separator: " ")
+                guard parts.count >= 4, let minute = Int(parts[0]), let amount = Double(parts[3]), amount.isFinite
+                else { return nil }
+                return (minute, amount)
+            }
+            return TurnoverDay(date: date, minutes: minutes)
+        }
     }
 }
 

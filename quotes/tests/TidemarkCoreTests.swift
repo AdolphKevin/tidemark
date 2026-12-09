@@ -212,11 +212,24 @@ func beijing(_ text: String) -> Date {
         #expect(list.shiftedInMenuBar("nope", by: 1) == list)
     }
 
-    @Test func plainShiftInWholeList() {
-        let moved = list.shifted("sz399006", by: -1)
+    // 需求（2026-12-09）：下拉菜单把指数和个股分组，上移、下移只和同组的票换位置。
+    @Test func shiftStaysInsideGroup() {
+        let moved = list.shiftedInGroup("sz399006", by: -1)
         #expect(moved.map(\.name) == ["上证指数", "创业板指", "深证成指", "兴森科技", "莲花控股", "网宿科技"])
-        #expect(list.shifted("sh000001", by: -1) == list)
-        #expect(list.shifted("sz300017", by: 1) == list)
+        let stock = list.shiftedInGroup("sh600186", by: -1)
+        #expect(stock.map(\.name) == ["上证指数", "深证成指", "创业板指", "莲花控股", "兴森科技", "网宿科技"])
+        // 组的头尾不跨到另一组。
+        #expect(list.shiftedInGroup("sz002436", by: -1) == list)
+        #expect(list.shiftedInGroup("sz399006", by: 1) == list)
+        #expect(list.shiftedInGroup("sz300017", by: 1) == list)
+    }
+
+    @Test func shiftSkipsOtherGroupInMixedList() {
+        let mixed = [Security(symbol: "sh000001", name: "上证指数"), Security(symbol: "sz002436", name: "兴森科技"),
+                     Security(symbol: "tdx880003", name: "平均股价")]
+        #expect(mixed.shiftedInGroup("tdx880003", by: -1).map(\.symbol) == ["tdx880003", "sz002436", "sh000001"])
+        #expect(mixed.isFirstInGroup("sz002436"))
+        #expect(!mixed.isFirstInGroup("tdx880003"))
     }
 
     @Test func addedSecurityIsNotShownInMenuBar() {

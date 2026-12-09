@@ -5,6 +5,7 @@ import PackageDescription
 let coreSources = [
     "alerts/Alerts.swift",
     "app/Format.swift",
+    "quotes/Market.swift",
     "quotes/Tdx.swift",
     "quotes/Tencent.swift",
     "watchlist/Models.swift",
@@ -30,6 +31,7 @@ let appSources = [
 
 let testSources = [
     "alerts/tests/AlertTests.swift",
+    "quotes/tests/MarketTests.swift",
     "quotes/tests/TdxTests.swift",
     "quotes/tests/TidemarkCoreTests.swift",
 ]

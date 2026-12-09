@@ -69,15 +69,19 @@ public enum TdxProtocol {
 
     /// 行情请求：命令 0x053e，后面是只数和每只的市场（1 字节）加 6 位代码。
     public static func quoteRequest(_ indexes: [TdxIndex]) -> Data {
-        let length = UInt16(indexes.count * 7 + 12)
+        quoteRequest(indexes.map { ($0.market, $0.code) })
+    }
+
+    public static func quoteRequest(_ codes: [(market: UInt8, code: String)]) -> Data {
+        let length = UInt16(codes.count * 7 + 12)
         var data = Data([0x0c, 0x01, 0x20, 0x63, 0x00, 0x02])
         data.append(littleEndian: length)
         data.append(littleEndian: length)
         data.append(contentsOf: [0x3e, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
-        data.append(littleEndian: UInt16(indexes.count))
-        for index in indexes {
-            data.append(index.market)
-            data.append(contentsOf: Array(index.code.utf8.prefix(6)))
+        data.append(littleEndian: UInt16(codes.count))
+        for (market, code) in codes {
+            data.append(market)
+            data.append(contentsOf: Array(code.utf8.prefix(6)))
         }
         return data
     }
@@ -116,6 +120,28 @@ public enum TdxProtocol {
         return quotes
     }
 
+    /// 沪深两市全部 A 股的涨跌家数：通达信在上证指数（市场 1）、深证成指（市场 0）的行情里，
+    /// 把沪市、深市的上涨家数放在买一量、下跌家数放在卖一量的位置。回包里没有平盘家数。
+    public static let breadthIndexes: [(market: UInt8, code: String)] = [(1, "000001"), (0, "399001")]
+
+    public static func breadthRequest() -> Data {
+        quoteRequest(breadthIndexes)
+    }
+
+    /// 解析涨跌家数回包，两市相加；任何一个市场缺了就是 nil，不拿半边的数充数。
+    public static func breadth(from body: Data) -> MarketBreadth? {
+        var reader = Reader(bytes: [UInt8](body), position: 2)
+        guard let count = reader.uint16() else { return nil }
+        var found: [String: Record] = [:]
+        for _ in 0..<count {
+            guard let record = reader.record() else { break }
+            found["\(record.market)\(record.code)"] = record
+        }
+        let records = breadthIndexes.compactMap { found["\($0.market)\($0.code)"] }
+        guard records.count == breadthIndexes.count, records.allSatisfy({ $0.bidVolume >= 0 && $0.askVolume >= 0 }) else { return nil }
+        return MarketBreadth(up: records.map(\.bidVolume).reduce(0, +), down: records.map(\.askVolume).reduce(0, +))
+    }
+
     private static func cents(_ value: Int) -> String {
         String(format: "%.2f", Double(value) / 100)
     }
@@ -143,6 +169,9 @@ public enum TdxProtocol {
         let price: Int
         let closeDiff: Int
         let serverTime: Int
+        /// 买一量、卖一量。指数的这两个位置是上涨、下跌家数。
+        let bidVolume: Int
+        let askVolume: Int
     }
 
     private struct Reader {
@@ -195,11 +224,13 @@ public enum TdxProtocol {
             let market = bytes[position]
             let code = String(decoding: bytes[(position + 1)..<(position + 7)], as: UTF8.self)
             position += 9
+            // 五档按档排：每档依次是买价、卖价、买量、卖量。
             guard let head = varints(9), skip(4),
-                  varints(4) != nil, varints(20) != nil, skip(2),
+                  varints(4) != nil, let levels = varints(20), skip(2),
                   varints(4) != nil, skip(4)
             else { return nil }
-            return Record(market: market, code: code, price: head[0], closeDiff: head[1], serverTime: head[5])
+            return Record(market: market, code: code, price: head[0], closeDiff: head[1], serverTime: head[5],
+                          bidVolume: levels[2], askVolume: levels[3])
         }
     }
 }

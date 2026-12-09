@@ -14,9 +14,15 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var problem: String?
     private var timer: Timer?
     private var fetchTask: Task<Void, Never>?
+    /// 市场概况单独交付，慢的时候不拖住自选报价。nil 表示还没取过。
+    private var market: MarketOverview?
+    private var marketTask: Task<Void, Never>?
+    private var jobs: RefreshJobs?
     private var generation = 0
 
     private var headerItem = NSMenuItem()
+    private var breadthItem = NSMenuItem()
+    private var turnoverItem = NSMenuItem()
     private var rowItems: [String: NSMenuItem] = [:]
     private var watchlistWindow: WatchlistWindowController?
     private var settingsWindow: SettingsWindowController?
@@ -94,19 +100,29 @@ final class StatusController: NSObject, NSMenuDelegate {
     private func refresh() {
         timer?.invalidate()
         fetchTask?.cancel()
+        marketTask?.cancel()
+        jobs?.cancel()
         generation += 1
         let current = generation
         let symbols = settings.watchlist.map(\.symbol)
-        fetchTask = Task { [weak self, service] in
+        let jobs = service.refresh(symbols)
+        self.jobs = jobs
+        fetchTask = Task { [weak self] in
             let outcome: Result<[String: Quote], Error>
             do {
-                outcome = .success(try await service.quotes(for: symbols))
+                outcome = .success(try await jobs.quotes.value)
             } catch {
                 outcome = .failure(error)
             }
             guard let self, current == self.generation else { return }
             self.apply(outcome, requested: symbols)
             self.scheduleNext()
+        }
+        marketTask = Task { [weak self] in
+            let fresh = await jobs.market.value
+            guard let self, current == self.generation else { return }
+            self.market = (self.market ?? MarketOverview()).merging(fresh)
+            self.updateMenu()
         }
     }
 
@@ -245,19 +261,38 @@ final class StatusController: NSObject, NSMenuDelegate {
         menu.addItem(headerItem)
         menu.addItem(.separator())
 
+        breadthItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        breadthItem.isEnabled = false
+        breadthItem.attributedTitle = breadthTitle()
+        menu.addItem(breadthItem)
+        turnoverItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        turnoverItem.isEnabled = false
+        turnoverItem.attributedTitle = turnoverTitle()
+        menu.addItem(turnoverItem)
+        menu.addItem(.separator())
+
         let list = settings.watchlist
         if list.isEmpty {
             let empty = NSMenuItem(title: "自选列表是空的，点「自选管理…」添加", action: nil, keyEquivalent: "")
             empty.isEnabled = false
             menu.addItem(empty)
         }
-        for (index, security) in list.enumerated() {
-            let row = NSMenuItem(title: security.name, action: nil, keyEquivalent: "")
-            row.attributedTitle = rowTitle(for: security)
-            row.state = security.showInMenuBar ? .on : .off
-            row.submenu = rowSubmenu(for: security, index: index, count: list.count)
-            rowItems[security.symbol] = row
-            menu.addItem(row)
+        // 指数在上、自选在下，组内按自选列表的顺序。
+        var firstGroup = true
+        for group in WatchGroup.allCases {
+            let members = list.filter { WatchGroup(symbol: $0.symbol) == group }
+            guard !members.isEmpty else { continue }
+            if !firstGroup { menu.addItem(.separator()) }
+            firstGroup = false
+            menu.addItem(sectionHeader(group.title))
+            for security in members {
+                let row = NSMenuItem(title: security.name, action: nil, keyEquivalent: "")
+                row.attributedTitle = rowTitle(for: security)
+                row.state = security.showInMenuBar ? .on : .off
+                row.submenu = rowSubmenu(for: security)
+                rowItems[security.symbol] = row
+                menu.addItem(row)
+            }
         }
 
         menu.addItem(.separator())
@@ -292,6 +327,8 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     private func updateMenu() {
         headerItem.title = headerText()
+        breadthItem.attributedTitle = breadthTitle()
+        turnoverItem.attributedTitle = turnoverTitle()
         for security in settings.watchlist {
             rowItems[security.symbol]?.attributedTitle = rowTitle(for: security)
         }
@@ -306,6 +343,51 @@ final class StatusController: NSObject, NSMenuDelegate {
         parts.append(MarketClock.isTradingTime() ? "交易时段" : "休市")
         if let problem { parts.append(problem) }
         return parts.joined(separator: " · ")
+    }
+
+    private func sectionHeader(_ title: String) -> NSMenuItem {
+        if #available(macOS 14, *) { return .sectionHeader(title: title) }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    /// 市场概况第一行：沪深两市的上涨、下跌家数，红涨绿跌跟着配色走。
+    private func breadthTitle() -> NSAttributedString {
+        let base = marketAttributes()
+        guard let breadth = market?.breadth else {
+            return NSAttributedString(string: market == nil ? "涨跌家数正在获取…" : "涨跌家数取不到", attributes: base)
+        }
+        let title = NSMutableAttributedString()
+        for (label, count, direction) in [("上涨 ", breadth.up, Direction.up), ("　　下跌 ", breadth.down, .down)] {
+            title.append(NSAttributedString(string: label, attributes: base))
+            var number = base
+            if let tint = color(for: direction) { number[.foregroundColor] = tint }
+            title.append(NSAttributedString(string: String(count), attributes: number))
+        }
+        return title
+    }
+
+    /// 市场概况第二行：两市成交额，和昨天同一时刻、昨天全天比。
+    private func turnoverTitle() -> NSAttributedString {
+        let base = marketAttributes()
+        guard let market, let turnover = market.turnover else {
+            return NSAttributedString(string: market == nil ? "两市成交额正在获取…" : "两市成交额取不到", attributes: base)
+        }
+        var text = "两市成交 " + TickerFormat.turnover(turnover)
+        if let comparison = market.comparison {
+            let label = comparison.wholeDay ? "较昨日" : "较昨日同时"
+            text += "　" + label + " " + TickerFormat.turnoverChange(now: turnover, previous: comparison.previousSameTime)
+            text += "　昨日 " + TickerFormat.turnover(comparison.previousTotal)
+        } else {
+            text += "　昨日成交取不到"
+        }
+        return NSAttributedString(string: text, attributes: base)
+    }
+
+    /// 市场概况是不能点的菜单项，文字颜色写明，不让菜单画成灰色。
+    private func marketAttributes() -> [NSAttributedString.Key: Any] {
+        [.font: rowFont, .foregroundColor: NSColor.labelColor]
     }
 
     private func rowTitle(for security: Security) -> NSAttributedString {
@@ -347,8 +429,8 @@ final class StatusController: NSObject, NSMenuDelegate {
     }
 
     /// 显示在菜单栏的票，左移、右移按菜单栏上的相邻位置算，跳过隐藏的，点一次就能看到变化；
-    /// 不在菜单栏的票，上移、下移按整个列表算。
-    private func rowSubmenu(for security: Security, index: Int, count: Int) -> NSMenu {
+    /// 不在菜单栏的票，上移、下移在下拉菜单的同一组里算，跳过另一组的。
+    private func rowSubmenu(for security: Security) -> NSMenu {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
         let symbol = security.symbol
@@ -365,7 +447,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         submenu.addItem(.separator())
 
         let top = item(security.showInMenuBar ? "移到菜单栏最左" : "移到最前", #selector(moveToFront(_:)), symbol: symbol)
-        top.isEnabled = index > 0
+        top.isEnabled = security.showInMenuBar ? list.first?.symbol != symbol : !list.isFirstInGroup(symbol)
         submenu.addItem(top)
         if security.showInMenuBar {
             let left = item("在菜单栏左移", #selector(shiftLeftInMenuBar(_:)), symbol: symbol)
@@ -376,10 +458,10 @@ final class StatusController: NSObject, NSMenuDelegate {
             submenu.addItem(right)
         } else {
             let up = item("上移", #selector(moveUp(_:)), symbol: symbol)
-            up.isEnabled = index > 0
+            up.isEnabled = list.shiftedInGroup(symbol, by: -1) != list
             submenu.addItem(up)
             let down = item("下移", #selector(moveDown(_:)), symbol: symbol)
-            down.isEnabled = index < count - 1
+            down.isEnabled = list.shiftedInGroup(symbol, by: 1) != list
             submenu.addItem(down)
         }
         submenu.addItem(.separator())
@@ -523,8 +605,8 @@ final class StatusController: NSObject, NSMenuDelegate {
     @objc private func moveToFront(_ sender: NSMenuItem) { reorder(sender) { $0.movedToFront($1) } }
     @objc private func shiftLeftInMenuBar(_ sender: NSMenuItem) { reorder(sender) { $0.shiftedInMenuBar($1, by: -1) } }
     @objc private func shiftRightInMenuBar(_ sender: NSMenuItem) { reorder(sender) { $0.shiftedInMenuBar($1, by: 1) } }
-    @objc private func moveUp(_ sender: NSMenuItem) { reorder(sender) { $0.shifted($1, by: -1) } }
-    @objc private func moveDown(_ sender: NSMenuItem) { reorder(sender) { $0.shifted($1, by: 1) } }
+    @objc private func moveUp(_ sender: NSMenuItem) { reorder(sender) { $0.shiftedInGroup($1, by: -1) } }
+    @objc private func moveDown(_ sender: NSMenuItem) { reorder(sender) { $0.shiftedInGroup($1, by: 1) } }
 
     private func reorder(_ sender: NSMenuItem, _ change: ([Security], String) -> [Security]) {
         guard let symbol = sender.representedObject as? String else { return }

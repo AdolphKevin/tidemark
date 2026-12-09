@@ -60,6 +60,20 @@ public enum TickerFormat {
         return "\(quote.price) \(percent(quote.changePercent))"
     }
 
+    /// 成交额（元）：一万亿及以上写「1.18万亿」，以下写「5661亿」。
+    public static func turnover(_ yuan: Double) -> String {
+        let yi = yuan / 1e8
+        if yi.rounded() >= 10_000 { return String(format: "%.2f万亿", yi / 10_000) }
+        return String(format: "%.0f亿", yi)
+    }
+
+    /// 当前成交额比昨天多了还是少了，如「放量 320亿」「缩量 1195亿」；差不到一亿算持平。
+    public static func turnoverChange(now: Double, previous: Double) -> String {
+        let difference = now - previous
+        if abs(difference) < 1e8 { return "持平" }
+        return (difference > 0 ? "放量 " : "缩量 ") + turnover(abs(difference))
+    }
+
     /// 某个涨跌方向在给定配色下用红还是绿；nil 表示不着色。
     public static func tint(_ direction: Direction, style: ColorStyle) -> Tint? {
         switch (direction, style) {
