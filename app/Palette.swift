@@ -10,7 +10,7 @@ struct Palette {
     let red: NSColor
     let green: NSColor
     let stale: NSColor
-    /// 隐藏行情时图标的颜色；nil 表示用系统默认的菜单栏颜色。
+    /// 隐藏行情时图标的颜色；nil 表示用模板图、由系统按菜单栏着色。有颜色时图标直接用它画（见 MenuBarIcon）。
     let iconTint: NSColor?
 
     func color(for tint: TickerFormat.Tint?) -> NSColor {

@@ -16,6 +16,7 @@ let appSources = [
     "app/AppDelegate.swift",
     "app/DockPresence.swift",
     "app/GlobalHotKey.swift",
+    "app/MenuBarIcon.swift",
     "app/Palette.swift",
     "app/Settings.swift",
     "app/SettingsWindow.swift",

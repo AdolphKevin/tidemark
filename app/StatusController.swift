@@ -38,12 +38,6 @@ final class StatusController: NSObject, NSMenuDelegate {
     private let barFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
     private let rowFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
 
-    private static let icon: NSImage? = {
-        let image = NSImage(systemSymbolName: "chart.line.uptrend.xyaxis", accessibilityDescription: "潮痕")
-        image?.isTemplate = true
-        return image
-    }()
-
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -210,8 +204,8 @@ final class StatusController: NSObject, NSMenuDelegate {
         let shown = settings.watchlist.filter(\.showInMenuBar)
         if settings.hideQuotes || shown.isEmpty {
             button.attributedTitle = NSAttributedString(string: "")
-            button.image = Self.icon
-            button.contentTintColor = palette.iconTint
+            button.image = MenuBarIcon.image(tint: palette.iconTint)
+            button.contentTintColor = nil
             button.toolTip = nil
             return
         }

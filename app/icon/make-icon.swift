@@ -19,7 +19,7 @@ func gradient(_ stops: [(UInt32, CGFloat)]) -> CGGradient {
                locations: stops.map(\.1))!
 }
 
-/// 横跨图标的浪线，baseline 是平均水位，y 轴向上。
+/// 横跨图标的浪线，baseline 是平均水位，y 轴向上。菜单栏图标 `app/MenuBarIcon.swift` 用同样的弯度和相位，改了要一起看。
 func wave(baseline: CGFloat, amplitude: CGFloat, phase: CGFloat, in rect: CGRect) -> CGMutablePath {
     let path = CGMutablePath()
     let steps = 96
