@@ -2,6 +2,7 @@ import Foundation
 
 public final class StructureService: Sendable {
     private static let refreshQueue = StructureRefreshQueue()
+    private static let tdxClient = TdxClient()
     private let cache: StructureCache
 
     /// Defaults to the shared Tidemark Application Support directory.
@@ -9,18 +10,18 @@ public final class StructureService: Sendable {
         cache = StructureCache(directory: directory)
     }
 
-    public static func supportsStructure(symbol: String) -> Bool { Instrument(symbol) != nil }
+    public static func supportsStructure(symbol: String) -> Bool { Source(symbol) != nil }
 
     /// Updates raw data and stores the view if at least one level succeeds.
     public func compute(symbol: String, name: String) async throws -> Data {
-        guard let instrument = Instrument(symbol) else {
-            throw StructureError("代码 \(symbol) 不支持结构，请使用沪深京证券代码")
+        guard let source = Source(symbol) else {
+            throw StructureError("代码 \(symbol) 没有 K 线来源")
         }
 
         await Self.refreshQueue.acquire()
         do {
             let view = try await cache.withRefreshLock {
-                try await refresh(instrument, name: name)
+                try await refresh(source, name: name)
             }
             await Self.refreshQueue.release()
             return view
@@ -32,26 +33,61 @@ public final class StructureService: Sendable {
 
     /// Returns the last view from disk without accessing the network.
     public func lastView(symbol: String) -> Data? {
-        guard let instrument = Instrument(symbol) else { return nil }
-        return cache.data(viewKey(instrument))
+        guard let source = Source(symbol) else { return nil }
+        return cache.data(viewKey(source))
     }
 
     /// 上次算好的结构之后的最新 K 线（含还没收盘的一根）接到这个级别后面，返回 Rust 算好的 `{bars, ma, macd}`。
-    /// 结构不重算，也不写缓存；日线取腾讯日 K 线，分钟取腾讯分钟线，复权沿用上次计算的除权资料。
+    /// 结构不重算，也不写缓存。沪深京证券用腾讯补最新 K 线，自编指数用通达信行情服务器。
     public func live(symbol: String, level key: String, view: Data) async throws -> Data {
-        guard let instrument = Instrument(symbol), let period = Period(rawValue: key) else {
-            throw StructureError("代码 \(symbol) 不支持结构")
+        guard let source = Source(symbol) else {
+            throw StructureError("代码 \(symbol) 没有 K 线来源")
+        }
+        guard let period = Period(rawValue: key) else {
+            throw StructureError("未知的 K 线级别 \(key)")
         }
         let frozen = try JSONDecoder().decode(ComputedView.self, from: view).levels[key]?.bars ?? []
         guard let last = frozen.last?.time else { throw StructureError("这个级别没有算好的 K 线") }
-        let http = MarketHTTP()
-        defer { http.session.finishTasksAndInvalidate() }
-        let tencent = TencentBars(http: http)
-        let window = try await (period == .daily
-            ? tencent.dailyGap(instrument, from: last, through: MarketTime.day(Date()))
-            : tencent.minutes(instrument, period: period))
-        let snapshot: SinaRights.Snapshot? = instrument.kind == .index ? nil : cache.read("\(instrument.symbol)-rights.json")
-        return try RustStructure.live(.init(period: period, bars: frozen, tail: window.bars, rights: snapshot?.rights))
+        let tail: [Bar]
+        let rights: Rights?
+        switch source {
+        case .securities(let instrument):
+            let http = MarketHTTP()
+            defer { http.session.finishTasksAndInvalidate() }
+            let tencent = TencentBars(http: http)
+            let window = try await (period == .daily
+                ? tencent.dailyGap(instrument, from: last, through: MarketTime.day(Date()))
+                : tencent.minutes(instrument, period: period))
+            let snapshot: SinaRights.Snapshot? = instrument.kind == .index ? nil : cache.read("\(instrument.symbol)-rights.json")
+            tail = window.bars
+            rights = snapshot?.rights
+        case .tdxIndex(let index):
+            tail = try await TdxBars.fetch(index, period: period, client: Self.tdxClient)
+            rights = nil
+        }
+        return try RustStructure.live(.init(period: period, bars: frozen, tail: tail, rights: rights))
+    }
+
+    private enum Source {
+        case securities(Instrument)
+        case tdxIndex(TdxIndex)
+
+        init?(_ symbol: String) {
+            if let instrument = Instrument(symbol) {
+                self = .securities(instrument)
+            } else if let index = TdxIndexes.index(for: symbol.lowercased()) {
+                self = .tdxIndex(index)
+            } else {
+                return nil
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .securities(let instrument): return instrument.symbol
+            case .tdxIndex(let index): return index.symbol
+            }
+        }
     }
 
     private struct ComputedView: Decodable {
@@ -74,7 +110,7 @@ public final class StructureService: Sendable {
         let levels: [String: Level]
     }
 
-    private func refresh(_ instrument: Instrument, name: String) async throws -> Data {
+    private func refresh(_ source: Source, name: String) async throws -> Data {
         let http = MarketHTTP()
         defer { http.session.finishTasksAndInvalidate() }
         let tencent = TencentBars(http: http)
@@ -88,28 +124,48 @@ public final class StructureService: Sendable {
             try Task.checkCancellation()
             do {
                 let observed = MarketTime.latestClose(period, at: now)
-                let window = try await (period == .daily
-                    ? daily(instrument, tdx: tdx, tencent: tencent, through: observed, marketTime: marketTime)
-                    : minutes(instrument, period: period, tencent: tencent, through: observed, marketTime: marketTime))
+                let window: Window
+                switch source {
+                case .securities(let instrument):
+                    window = try await (period == .daily
+                        ? daily(instrument, tdx: tdx, tencent: tencent, through: observed, marketTime: marketTime)
+                        : minutes(instrument, period: period, tencent: tencent, through: observed, marketTime: marketTime))
+                case .tdxIndex(let index):
+                    window = try await indexBars(index, period: period, through: observed)
+                }
                 levels[period.rawValue] = .init(bars: window.bars)
                 providerName = window.name ?? providerName
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 // A previously verified daily close can still resolve an announcement for minute data.
-                let reference: Offline? = period == .daily ? cache.read(offlineKey(instrument)) : nil
+                let reference: Offline?
+                if case .securities(let instrument) = source, period == .daily {
+                    reference = cache.read(offlineKey(instrument))
+                } else {
+                    reference = nil
+                }
                 levels[period.rawValue] = .init(bars: reference?.bars ?? [], error: error.localizedDescription)
             }
         }
 
         var rights: SinaRights.Snapshot?
-        if instrument.kind != .index, levels.values.contains(where: { $0.error == nil && !$0.bars.isEmpty }) {
-            rights = try await SinaRights(http: http, cache: cache).snapshot(instrument, day: MarketTime.day(now))
+        let resolvedName: String
+        let precision: Int
+        switch source {
+        case .securities(let instrument):
+            if instrument.kind != .index, levels.values.contains(where: { $0.error == nil && !$0.bars.isEmpty }) {
+                rights = try await SinaRights(http: http, cache: cache).snapshot(instrument, day: MarketTime.day(now))
+            }
+            resolvedName = name.isEmpty ? (providerName ?? instrument.symbol) : name
+            precision = instrument.precision
+        case .tdxIndex(let index):
+            resolvedName = index.name
+            precision = 2
         }
 
-        let resolvedName = name.isEmpty ? (providerName ?? instrument.symbol) : name
         let data = try RustStructure.compute(.init(
-            symbol: instrument.symbol, name: resolvedName, precision: instrument.precision,
+            symbol: source.symbol, name: resolvedName, precision: precision,
             computedAt: MarketTime.isoMinute(Date(), in: .current), marketTime: marketTime,
             levels: levels, rights: rights?.rights, rightsError: rights?.error
         ))
@@ -122,7 +178,7 @@ public final class StructureService: Sendable {
             }
             throw StructureError("所有级别都计算失败。\(messages.joined(separator: "；"))")
         }
-        try cache.writeData(data, as: viewKey(instrument))
+        try cache.writeData(data, as: viewKey(source))
         return data
     }
 
@@ -170,14 +226,31 @@ public final class StructureService: Sendable {
         let incoming = try RustStructure.prepare(window.bars, period: period, marketTime: marketTime)
         guard !incoming.isEmpty else { throw StructureError("腾讯没有返回已收盘的分钟线") }
 
-        var bars: [String: Bar] = [:]
-        for bar in previous?.bars ?? [] { bars[bar.time] = bar }
-        for bar in incoming { bars[bar.time] = bar }
-        let merged = Window(bars: bars.values.sorted { $0.time < $1.time }, name: window.name ?? previous?.name)
+        let merged = Window(bars: merging(previous?.bars ?? [], with: incoming), name: window.name ?? previous?.name)
         try cache.write(merged, as: key)
         return merged
     }
 
+    private func indexBars(_ index: TdxIndex, period: Period, through: String) async throws -> Window {
+        let key = "\(index.symbol)-\(period.rawValue).json"
+        let previous: Window? = cache.read(key)
+        let raw = try await TdxBars.fetch(index, period: period, client: Self.tdxClient,
+                                          allHistory: period == .daily && previous == nil)
+        let marketTime = period == .daily ? through + " 15:00" : through
+        let incoming = try RustStructure.prepare(raw, period: period, marketTime: marketTime)
+        guard !incoming.isEmpty else { throw StructureError("通达信行情服务器没有返回已收盘的 K 线") }
+        let merged = Window(bars: merging(previous?.bars ?? [], with: incoming), name: index.name)
+        try cache.write(merged, as: key)
+        return merged
+    }
+
+    private func merging(_ previous: [Bar], with incoming: [Bar]) -> [Bar] {
+        var bars: [String: Bar] = [:]
+        for bar in previous { bars[bar.time] = bar }
+        for bar in incoming { bars[bar.time] = bar }
+        return bars.values.sorted { $0.time < $1.time }
+    }
+
     private func offlineKey(_ instrument: Instrument) -> String { "\(instrument.symbol)-daily-tdx.json" }
-    private func viewKey(_ instrument: Instrument) -> String { "\(instrument.symbol)-view.json" }
+    private func viewKey(_ source: Source) -> String { "\(source.symbol)-view.json" }
 }

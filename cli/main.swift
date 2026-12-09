@@ -47,7 +47,7 @@ struct TidemarkCLI {
 
         let list = all ? try watchlist() : (try? watchlist()) ?? []
         let names = Dictionary(list.map { ($0.symbol.lowercased(), $0.name) }, uniquingKeysWith: { first, _ in first })
-        // 自选里不支持结构的票（如通达信自编指数）不算失败，直接跳过；点名的代码照常报错。
+        // 批量处理自选时跳过没有 K 线来源的代码，点名查询时报告原因。
         let instruments = all
             ? list.filter { StructureService.supportsStructure(symbol: $0.symbol) }
             : symbols.map { WatchItem(symbol: $0, name: names[$0] ?? "") }
@@ -63,7 +63,7 @@ struct TidemarkCLI {
         for item in instruments {
             do {
                 guard StructureService.supportsStructure(symbol: item.symbol) else {
-                    throw CommandError("代码 \(item.symbol) 不支持结构")
+                    throw CommandError("代码 \(item.symbol) 没有 K 线来源")
                 }
                 let view: Data
                 if cached {

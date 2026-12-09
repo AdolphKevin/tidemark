@@ -42,9 +42,9 @@ public enum TdxIndexes {
     }
 }
 
-/// 通达信行情服务器（TCP 7709）协议里取实时报价要用到的部分。
+/// 通达信行情服务器（TCP 7709）协议的握手、回包和实时报价。
 ///
-/// 每个请求先发两个握手包，再发行情请求；每个回包是 16 字节包头加包体，
+/// 每条连接先发两个握手包，再发行情请求；每个回包是 16 字节包头加包体，
 /// 包头第 12、14 字节起分别是压缩后和压缩前的包体长度（小端 UInt16），两者不等时包体是 zlib 压缩的。
 /// 握手只发两个包：再多发 pytdx 的第三个握手包，服务器会收回行情权限，行情和 K 线都返回空。
 public enum TdxProtocol {
@@ -163,7 +163,7 @@ public enum TdxProtocol {
         return date <= now.addingTimeInterval(60) ? date : nil
     }
 
-    private struct Record {
+    fileprivate struct Record {
         let market: UInt8
         let code: String
         let price: Int
@@ -174,7 +174,7 @@ public enum TdxProtocol {
         let askVolume: Int
     }
 
-    private struct Reader {
+    struct Reader {
         let bytes: [UInt8]
         var position: Int
 
@@ -188,6 +188,11 @@ public enum TdxProtocol {
             guard position + 2 <= bytes.count else { return nil }
             defer { position += 2 }
             return Int(bytes[position]) | Int(bytes[position + 1]) << 8
+        }
+
+        mutating func uint32() -> UInt32? {
+            guard let low = uint16(), let high = uint16() else { return nil }
+            return UInt32(low) | UInt32(high) << 16
         }
 
         /// 变长有符号整数：首字节低 6 位是数值、0x40 是负号；最高位为 1 表示后面还有字节，每字节再给 7 位。
@@ -219,7 +224,7 @@ public enum TdxProtocol {
 
         /// 一只的记录：市场、代码、2 字节未用，现价、昨收/开/高/低与现价的差、行情时间等 9 个变长数，
         /// 4 字节成交额，4 个变长数，五档买卖 20 个变长数，2 字节，4 个变长数，最后 4 字节。只取用得到的几项。
-        mutating func record() -> Record? {
+        fileprivate mutating func record() -> Record? {
             guard position + 9 <= bytes.count else { return nil }
             let market = bytes[position]
             let code = String(decoding: bytes[(position + 1)..<(position + 7)], as: UTF8.self)
@@ -235,7 +240,7 @@ public enum TdxProtocol {
     }
 }
 
-private extension Data {
+extension Data {
     mutating func append(littleEndian value: UInt16) {
         append(UInt8(value & 0xff))
         append(UInt8(value >> 8))

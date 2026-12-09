@@ -8,6 +8,7 @@ let coreSources = [
     "app/Shortcut.swift",
     "quotes/Market.swift",
     "quotes/Tdx.swift",
+    "quotes/TdxClient.swift",
     "quotes/Tencent.swift",
     "watchlist/Models.swift",
 ]
@@ -26,7 +27,6 @@ let appSources = [
     "chart/StructureCenter.swift",
     "chart/StructureWindow.swift",
     "quotes/QuoteService.swift",
-    "quotes/TdxClient.swift",
     "watchlist/BoardBadge.swift",
     "watchlist/WatchlistWindow.swift",
 ]
@@ -51,6 +51,7 @@ let structureSources = [
     "bars/SinaRights.swift",
     "bars/StructureCache.swift",
     "bars/StructureService.swift",
+    "bars/TdxBars.swift",
     "bars/TdxDaily.swift",
     "bars/TencentBars.swift",
     "structure/view/RustStructure.swift",
