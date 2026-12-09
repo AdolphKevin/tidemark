@@ -1,7 +1,7 @@
 // Modified for Tidemark. See THIRD_PARTY_NOTICES.md.
 
 use crate::objects::{bar::RawBar, bi::BI, fx::FX, structure::StructureAnalysis};
-use structure::{StructureError, derive_structure_analysis};
+use structure::{HigherLevelPen, StructureError, derive_structure_analysis_with};
 use utils::StrictState;
 
 pub(crate) mod input;
@@ -54,9 +54,24 @@ impl CZSC {
 
     /// 结构按最新的笔计算：末笔还没有反向笔确认、终点还在延伸也算在内，之后的 K 线推翻时随重算重画
     /// （用户 2026-12-08）。预期结构仍从已确认的笔接着推。
-    fn get_structure_analysis(&self) -> Result<StructureAnalysis, StructureError> {
-        let mut result = derive_structure_analysis(&self.bi_list)?;
+    fn get_structure_analysis(
+        &self,
+        higher: &[HigherLevelPen],
+    ) -> Result<StructureAnalysis, StructureError> {
+        let mut result = derive_structure_analysis_with(&self.bi_list, higher)?;
         let confirmed = self.confirmed_bis();
+        result.confirmed_pen_count = result
+            .bis
+            .iter()
+            .zip(&confirmed)
+            .take_while(|(latest, fixed)| {
+                latest.start_dt() == fixed.start_dt()
+                    && latest.end_dt() == fixed.end_dt()
+                    && latest.fx_a.fx == fixed.fx_a.fx
+                    && latest.fx_b.fx == fixed.fx_b.fx
+                    && latest.confirmed_at == fixed.confirmed_at
+            })
+            .count();
         let state = &self.strict_state;
         let merged = &state.merged;
         let fractals: Vec<FX> = state.indexed.iter().map(|(fx, _)| fx.clone()).collect();

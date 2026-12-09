@@ -2,7 +2,7 @@ use thiserror::Error;
 
 use super::{
     CZSC,
-    structure::{StructureError, derive_structure_analysis},
+    structure::{HigherLevelPen, StructureError, derive_structure_analysis},
 };
 use crate::objects::{bar::RawBar, structure::StructureAnalysis};
 
@@ -28,7 +28,15 @@ pub enum AnalyzeError {
 /// Supply closed bars in chronological order for one instrument and frequency.
 /// As in chan-product, the UTC timestamp fields carry exchange-local clock time.
 /// One or two valid bars yield an empty structure.
-pub fn analyze_bars(mut bars: Vec<RawBar>) -> Result<StructureAnalysis, AnalyzeError> {
+pub fn analyze_bars(bars: Vec<RawBar>) -> Result<StructureAnalysis, AnalyzeError> {
+    analyze_bars_with_higher_pens(bars, &[])
+}
+
+/// 同 [`analyze_bars`]，另给出大一级别的笔：本级别线段、线段之后的一笔同时是大一级别的一笔时看成线段。
+pub fn analyze_bars_with_higher_pens(
+    mut bars: Vec<RawBar>,
+    higher: &[HigherLevelPen],
+) -> Result<StructureAnalysis, AnalyzeError> {
     let first = bars.first().ok_or(AnalyzeError::Empty)?;
     let symbol = first.symbol.trim();
     let freq = first.freq;
@@ -72,5 +80,5 @@ pub fn analyze_bars(mut bars: Vec<RawBar>) -> Result<StructureAnalysis, AnalyzeE
         bar.symbol = symbol.clone();
     }
 
-    Ok(CZSC::new(bars).get_structure_analysis()?)
+    Ok(CZSC::new(bars).get_structure_analysis(higher)?)
 }

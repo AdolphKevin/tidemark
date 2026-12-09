@@ -5,13 +5,18 @@
 use crate::analyze::segments::{SegmentError, derive_line_segments};
 use crate::objects::bi::BI;
 use crate::objects::direction::Direction;
+use crate::objects::segment::{LineSegment, SegmentAnalysis};
 use crate::objects::structure::{
     ExpectedComponent, ExpectedPen, ExpectedStructure, ExpectedZone, ExpectedZoneExtension,
-    PenZone, PenZoneDirection, PenZoneEvidence, PenZoneExtension, PenZoneLifecycle,
-    PenZoneLifecycleState, PenZonePhaseTransition, PenZoneThirdPointAttempt,
-    STRUCTURE_ALGORITHM_VERSION, StructureAnalysis, ThirdPointKind, ThirdPointState,
+    PenZone, PenZoneDirection, PenZoneEvidence, PenZoneExtension, PenZoneLevelPoint,
+    PenZoneLifecycle, PenZoneLifecycleState, PenZoneMaintenance, PenZoneMaintenanceExit,
+    PenZonePhaseTransition, PenZoneThirdPointAttempt, STRUCTURE_ALGORITHM_VERSION,
+    StructureAnalysis, ThirdPointKind, ThirdPointState,
 };
+use chrono::{DateTime, Utc};
 use thiserror::Error;
+
+mod walks;
 
 /// Caller-supplied BI values are declared complete; raw-K analysis additionally
 /// supplies the exact reverse-pen confirmation time.
@@ -136,78 +141,206 @@ fn pen_zone_seed(bis: &[BI], start: usize) -> Option<((f64, f64), SeedEvidence)>
     ))
 }
 
-fn intersects(low: f64, high: f64, bi: &BI) -> bool {
-    component_low(bi) <= high && component_high(bi) >= low
+fn ranges_intersect(low: f64, high: f64, a: f64, b: f64) -> bool {
+    a <= high && b >= low
 }
 
-/// 已有中枢接收第 `current` 根已完成笔：与核心相交的笔延长构件范围；离开笔收在核心外、紧接的
-/// 回试笔整体在核心外时追加三类点。`evidence` 是让事件为人所知的那根笔，`now` 是它的确认时间。
-fn advance_zone(
-    zone: &mut PenZone,
+fn intersects(low: f64, high: f64, bi: &BI) -> bool {
+    ranges_intersect(low, high, component_low(bi), component_high(bi))
+}
+
+/// 大一级别的一笔，端点各用所在那根大级别 K 线的时间范围（前一根的结束时间，本根的结束时间] 表示。
+/// 用来判断本级别的一笔是不是同时也是大一级别的一笔。
+#[derive(Debug, Clone, PartialEq)]
+pub struct HigherLevelPen {
+    pub direction: Direction,
+    pub start: (DateTime<Utc>, DateTime<Utc>),
+    pub end: (DateTime<Utc>, DateTime<Utc>),
+}
+
+impl HigherLevelPen {
+    fn is(&self, pen: &BI) -> bool {
+        let within =
+            |window: (DateTime<Utc>, DateTime<Utc>), time| window.0 < time && time <= window.1;
+        self.direction == pen.direction
+            && within(self.start, pen.start_dt())
+            && within(self.end, pen.end_dt())
+    }
+}
+
+struct PenAsSegment {
+    first_start: usize,
+    second_start: usize,
+    pen: usize,
+}
+
+impl PenAsSegment {
+    /// A、B、C 的四个笔端点；笔 i 连接端点 i 和 i+1。
+    fn endpoints(&self) -> [usize; 4] {
+        [self.first_start, self.second_start, self.pen, self.pen + 1]
+    }
+}
+
+/// 线段 A、线段 B 之后的第一根笔 C 同时也是大一级别的一笔时，C 看成线段（用户 2026-12-09：
+/// “这一笔既是 15 分钟一笔，也是更大级别的一笔”，大级别围绕这三段形成中枢）。没有大一级别的笔时不判。
+fn pens_as_segments(
     bis: &[BI],
-    current: usize,
-    evidence: usize,
-    now: chrono::DateTime<chrono::Utc>,
-) {
+    finished: &[LineSegment],
+    higher: &[HigherLevelPen],
+) -> Vec<PenAsSegment> {
+    finished
+        .windows(2)
+        .filter_map(|pair| {
+            let a = &pair[0];
+            let b = &pair[1];
+            let pen = b.component_end + 1;
+            let c = bis.get(pen)?;
+            (b.component_start == a.component_end + 1 && higher.iter().any(|item| item.is(c)))
+                .then_some(PenAsSegment {
+                    first_start: a.component_start,
+                    second_start: b.component_start,
+                    pen,
+                })
+        })
+        .collect()
+}
+
+/// 在整条笔序列的最终线段（含未完成段）中找第 3 条穿过核心的线段。
+/// 段内首根穿过核心的笔给出升级位置。级别按组成计算（用户 2026-12-09，课程 08.2、08.6）。
+fn level_upgrade_pen(zone: &PenZone, bis: &[BI], segments: &SegmentAnalysis) -> Option<usize> {
+    let segment = segments
+        .finished
+        .iter()
+        .chain(&segments.running)
+        .filter(|segment| {
+            let a = segment.start.value;
+            let b = segment.end.value;
+            segment.component_start >= zone.evidence.first_three[0]
+                && ranges_intersect(zone.low, zone.high, a.min(b), a.max(b))
+        })
+        .nth(2)?;
+    (segment.component_start..=segment.component_end)
+        .find(|&index| intersects(zone.low, zone.high, &bis[index]))
+}
+
+fn segment_range(bis: &[BI], segment: &LineSegment) -> (f64, f64) {
+    bis[segment.component_start..=segment.component_end]
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), pen| {
+            (low.min(component_low(pen)), high.max(component_high(pen)))
+        })
+}
+
+/// 本级三类点取已完成的反向回试段，且其全部构件笔都留在核心外（用户 2026-12-09，课程 09.4、16.1）。
+fn level_point(
+    zone: &PenZone,
+    bis: &[BI],
+    finished: &[LineSegment],
+    retest_index: usize,
+) -> Option<PenZoneLevelPoint> {
+    let upgraded = zone.level_up?;
+    let departure_index = retest_index - 1;
+    let departure = &finished[departure_index];
+    let retest = &finished[retest_index];
+    // 升级笔的结束端点也是下一笔的起点，离开段可以从这个端点开始。
+    if departure.start.time < upgraded {
+        return None;
+    }
+    let (departure_low, departure_high) = segment_range(bis, departure);
+    if !ranges_intersect(zone.low, zone.high, departure_low, departure_high) {
+        return None;
+    }
+    let (retest_low, retest_high) = segment_range(bis, retest);
+    let kind = if departure.end.value > zone.high
+        && departure.end.value > departure.start.value
+        && retest.end.value < retest.start.value
+        && retest_low > zone.high
+    {
+        ThirdPointKind::ThirdBuy
+    } else if departure.end.value < zone.low
+        && departure.end.value < departure.start.value
+        && retest.end.value > retest.start.value
+        && retest_high < zone.low
+    {
+        ThirdPointKind::ThirdSell
+    } else {
+        return None;
+    };
+    Some(PenZoneLevelPoint {
+        kind,
+        time: retest.end.time,
+        price: retest.end.value,
+        departure_segment: departure_index,
+        retest_segment: retest_index,
+    })
+}
+
+/// 末中枢逐笔记下走势打穿、核心延伸和三类点。`now` 是当前笔的确认时间。
+fn advance_zone(zone: &mut PenZone, bis: &[BI], current: usize, now: DateTime<Utc>) {
+    let pen = &bis[current];
+    if zone.break_component.is_none()
+        && zone
+            .evidence
+            .exit_component
+            .is_some_and(|exit| current > exit)
+        && pen.direction != zone.evidence.entry_direction
+        && zone
+            .formation_far_end
+            .is_some_and(|far_end| match pen.direction {
+                Direction::Down => end_value(pen) < far_end,
+                Direction::Up => end_value(pen) > far_end,
+            })
+    {
+        zone.break_component = Some(current);
+    }
     if intersects(zone.low, zone.high, &bis[current]) {
         zone.component_end = current;
         zone.end_time = bis[current].end_dt();
-        let low = bis[current - 2..=current]
-            .iter()
-            .map(component_low)
-            .fold(f64::NEG_INFINITY, f64::max)
-            .max(zone.low);
-        let high = bis[current - 2..=current]
-            .iter()
-            .map(component_high)
-            .fold(f64::INFINITY, f64::min)
-            .min(zone.high);
-        if low < high {
-            zone.extensions.push(PenZoneExtension {
-                components: [current - 2, current - 1, current],
-                low,
-                high,
-                confirmation_time: now,
-                reason: "fixed_rail_overlap".into(),
-            });
+        if let Some(extension) = extension_of(zone.low, zone.high, bis, current, now) {
+            zone.extensions.push(extension);
         }
     }
+    if let Some(attempt) = zone_retest(zone.low, zone.high, bis, current, now) {
+        zone.lifecycle.termination_type = Some(attempt.kind);
+        zone.lifecycle.departure_component = Some(attempt.departure_component);
+        zone.lifecycle.retest_component = Some(attempt.retest_component);
+        zone.lifecycle.confirmation_time = Some(now);
+        zone.lifecycle.third_point_attempts.push(attempt);
+    }
+}
+
+fn zone_retest(
+    low: f64,
+    high: f64,
+    bis: &[BI],
+    current: usize,
+    now: DateTime<Utc>,
+) -> Option<PenZoneThirdPointAttempt> {
     let departure = &bis[current - 1];
     let retest = &bis[current];
-    let kind = if intersects(zone.low, zone.high, departure)
-        && departure.direction == Direction::Up
-        && end_value(departure) > zone.high
-        && component_low(retest) > zone.high
-    {
-        Some(ThirdPointKind::ThirdBuy)
-    } else if intersects(zone.low, zone.high, departure)
-        && departure.direction == Direction::Down
-        && end_value(departure) < zone.low
-        && component_high(retest) < zone.low
-    {
-        Some(ThirdPointKind::ThirdSell)
-    } else {
-        None
+    if !intersects(low, high, departure) {
+        return None;
+    }
+    let kind = match departure.direction {
+        Direction::Up if end_value(departure) > high && component_low(retest) > high => {
+            ThirdPointKind::ThirdBuy
+        }
+        Direction::Down if end_value(departure) < low && component_high(retest) < low => {
+            ThirdPointKind::ThirdSell
+        }
+        _ => return None,
     };
-    if let Some(kind) = kind {
-        zone.lifecycle
-            .third_point_attempts
-            .push(PenZoneThirdPointAttempt {
-                kind,
-                state: ThirdPointState::Confirmed,
-                departure_component: current - 1,
-                retest_component: current,
-                resolution_component: Some(evidence),
-                resolution_time: Some(now),
-                basis: "completed_first_retest_outside_fixed_core".into(),
-                confirmed_segment_index: None,
-                confirmed_segment_start: None,
-                confirmed_segment_end: None,
-            });
-        zone.lifecycle.termination_type = Some(kind);
-        zone.lifecycle.departure_component = Some(current - 1);
-        zone.lifecycle.retest_component = Some(current);
-        zone.lifecycle.confirmation_time = Some(now);
+    Some(third_point_attempt(kind, current - 1, current, now))
+}
+
+fn advance_maintenance(zone: &mut PenZone, bis: &[BI], current: usize, now: DateTime<Utc>) {
+    let maintenance = zone.maintenance.as_mut().expect("维持保留中的中枢有记录");
+    if intersects(zone.low, zone.high, &bis[current]) {
+        maintenance.extension_components.push(current);
+        maintenance.end = bis[current].end_dt();
+    }
+    if let Some(attempt) = zone_retest(zone.low, zone.high, bis, current, now) {
+        maintenance.third_point_attempts.push(attempt);
     }
 }
 
@@ -234,6 +367,21 @@ struct ZoneCandidate {
     component_end: usize,
     extensions: Vec<PenZoneExtension>,
     evidence: SeedEvidence,
+}
+
+impl ZoneCandidate {
+    fn formation_far_end(&self, bis: &[BI], exit: usize) -> f64 {
+        // 三类点成立时，离开笔上一步可能已经计入候选。固定远端时只取离开之前的构件。
+        let components = bis[self.evidence.first_three[0]..exit]
+            .iter()
+            .filter(|pen| intersects(self.low, self.high, pen));
+        match self.evidence.entry_direction {
+            Direction::Up => components.map(component_low).fold(f64::INFINITY, f64::min),
+            Direction::Down => components
+                .map(component_high)
+                .fold(f64::NEG_INFINITY, f64::max),
+        }
+    }
 }
 
 enum CandidateStep {
@@ -347,28 +495,101 @@ fn third_point_attempt(
 struct PenZoneState {
     zones: Vec<PenZone>,
     candidates: Vec<ZoneCandidate>,
+    retained: Option<RetainedZone>,
+    latest_upgrade: Option<usize>,
+    latest_maintenance_ended: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RetainedZone {
+    index: usize,
+    /// 进入保留时还是笔中枢，最终线段已经给出之后的升级笔。
+    upgrade: Option<usize>,
 }
 
 impl PenZoneState {
-    fn from_bis(bis: &[BI]) -> Self {
+    fn from_bis(bis: &[BI], segments: &SegmentAnalysis, pen_segments: &[PenAsSegment]) -> Self {
         let mut state = Self::default();
         for current in 3..bis.len() {
-            state.advance(bis, current);
+            state.advance(bis, current, segments, pen_segments);
         }
         state
     }
 
-    fn advance(&mut self, bis: &[BI], current: usize) {
+    fn close_retained(
+        zones: &mut [PenZone],
+        retained: &mut Option<RetainedZone>,
+        time: DateTime<Utc>,
+    ) {
+        if let Some(holder) = retained.take() {
+            let maintenance = zones[holder.index]
+                .maintenance
+                .as_mut()
+                .expect("维持保留中的中枢有记录");
+            maintenance.to = Some(time);
+            maintenance.reason = Some(PenZoneMaintenanceExit::LevelMatched);
+        }
+    }
+
+    fn advance(
+        &mut self,
+        bis: &[BI],
+        current: usize,
+        segments: &SegmentAnalysis,
+        pen_segments: &[PenAsSegment],
+    ) {
         if current < 3 {
             return;
         }
-        let Self { zones, candidates } = self;
+        let Self {
+            zones,
+            candidates,
+            retained,
+            latest_upgrade,
+            latest_maintenance_ended,
+        } = self;
         let now = pen_confirmation_time(&bis[current]);
-        if let Some(zone) = zones.last_mut()
-            && current > zone.component_end
-            && current > zone.evidence.completion_component
+        let pen_end = bis[current].end_dt();
+        let finished = &segments.finished;
+        let retest = finished
+            .binary_search_by_key(&current, |segment| segment.component_end)
+            .ok()
+            .filter(|&index| index > 0);
+        let current_level_point =
+            |zone: &PenZone| retest.and_then(|index| level_point(zone, bis, finished, index));
+        if let Some(holder) = retained.as_mut() {
+            let zone = &mut zones[holder.index];
+            if holder.upgrade == Some(current) {
+                zone.level_up = Some(pen_end);
+                holder.upgrade = None;
+            }
+            advance_maintenance(zone, bis, current, now);
+            if let Some(point) = current_level_point(zone) {
+                let maintenance = zone.maintenance.as_mut().expect("维持保留中的中枢有记录");
+                maintenance.to = Some(pen_end);
+                maintenance.reason = Some(PenZoneMaintenanceExit::ThirdPoint);
+                maintenance.level_point = Some(point);
+                *retained = None;
+            }
+        }
+        if let Some(zone) = zones.last_mut() {
+            if current > zone.component_end && current > zone.evidence.completion_component {
+                advance_zone(zone, bis, current, now);
+            }
+            if *latest_maintenance_ended && intersects(zone.low, zone.high, &bis[current]) {
+                *latest_maintenance_ended = false;
+            }
+            if let Some(point) = current_level_point(zone) {
+                zone.latest_level_points.push(point);
+                *latest_maintenance_ended = true;
+            }
+        }
+        if *latest_upgrade == Some(current)
+            && let Some(zone) = zones.last_mut()
         {
-            advance_zone(zone, bis, current, current, now);
+            zone.level_up = Some(pen_end);
+            *latest_upgrade = None;
+            Self::close_retained(zones, retained, pen_end);
         }
 
         // 候选逐笔前进，出中枢即成立；同一根笔上有多个候选成立时取进入笔最早的。
@@ -383,6 +604,13 @@ impl PenZoneState {
             match step_candidate(&mut candidate, bis, current, now) {
                 CandidateStep::Pending => pending.push(candidate),
                 CandidateStep::Established { exit, third_point } => {
+                    // 三类点成立时，检查实际的离开笔，回试笔只提供确认。
+                    if pen_segments
+                        .binary_search_by_key(&exit, |item| item.pen)
+                        .is_ok()
+                    {
+                        continue;
+                    }
                     if established.is_none() {
                         established = Some((candidate, exit, third_point));
                     }
@@ -398,6 +626,7 @@ impl PenZoneState {
             } else {
                 candidate.component_end
             };
+            let formation_far_end = candidate.formation_far_end(bis, exit);
             let extensions = candidate
                 .extensions
                 .into_iter()
@@ -438,7 +667,7 @@ impl PenZoneState {
                 lifecycle.retest_component = Some(current);
                 lifecycle.confirmation_time = Some(now);
             }
-            zones.push(PenZone {
+            let mut zone = PenZone {
                 index: zones.len(),
                 component_start: first_three[0],
                 component_end,
@@ -454,16 +683,77 @@ impl PenZoneState {
                     first_three,
                     upper_points: candidate.evidence.upper_points,
                     lower_points: candidate.evidence.lower_points,
+                    exit_component: Some(exit),
                     completion_component: current,
                     completion_time: now,
                     completion_basis: "same_direction_entry_and_exit".into(),
                 },
                 lifecycle,
+                formation_far_end: Some(formation_far_end),
+                break_component: None,
+                level_up: None,
+                latest_level_points: vec![],
+                maintenance: None,
+            };
+            let previous_upgrade = *latest_upgrade;
+            let overlaps_retained = retained.is_some_and(|holder| {
+                let old = &zones[holder.index];
+                ranges_intersect(old.low, old.high, zone.low, zone.high)
             });
+            *latest_upgrade = if overlaps_retained {
+                None
+            } else {
+                level_upgrade_pen(&zone, bis, segments)
+            };
+            if let Some(index) = *latest_upgrade
+                && index <= current
+            {
+                zone.level_up = Some(bis[index].end_dt());
+                *latest_upgrade = None;
+            }
+            if retained.is_some_and(|holder| zone.level() >= zones[holder.index].level()) {
+                Self::close_retained(zones, retained, pen_end);
+            }
+            // 同一笔先处理级别追平，决定末中枢是否能接棒时只看尚未退出的保留。
+            let overlaps_previous = zones.last().is_some_and(|previous| {
+                ranges_intersect(previous.low, previous.high, zone.low, zone.high)
+            });
+            let retain_previous = !*latest_maintenance_ended
+                && zones.last().is_some_and(|previous| {
+                    previous.level() > zone.level()
+                        || (overlaps_previous
+                            && previous_upgrade.is_some()
+                            && zone.level() == 1
+                            && retained.is_none())
+                });
+            if retain_previous {
+                Self::close_retained(zones, retained, pen_end);
+            }
+            if retain_previous && let Some(previous) = zones.last_mut() {
+                // 同一批线段已经用于保留中枢，重叠的新中枢维持笔级，也不在保留结束后补排。
+                if overlaps_previous {
+                    *latest_upgrade = None;
+                }
+                previous.maintenance = Some(PenZoneMaintenance {
+                    from: pen_end,
+                    to: None,
+                    reason: None,
+                    end: pen_end,
+                    extension_components: vec![],
+                    third_point_attempts: vec![],
+                    level_point: None,
+                });
+                *retained = Some(RetainedZone {
+                    index: previous.index,
+                    upgrade: previous_upgrade,
+                });
+            }
+            zone.latest_level_points.extend(current_level_point(&zone));
+            *latest_maintenance_ended = !zone.latest_level_points.is_empty();
+            zones.push(zone);
         }
 
-        // 第 current 根补齐了以 current-3 为进入笔的首组三笔：记为候选。之后三笔核心与旧核心重叠只算旧中枢
-        // 延伸（课程 07.3）；新中枢须与旧核心分离，且旧中枢已有三类点的离开笔不晚于新进入笔。
+        // 打穿后的新走势可以另立重叠中枢（课程 30.3）。此前仍要求独立核心和旧中枢的离开证据。
         let entry = current - 3;
         if entry_undone(bis, entry) {
             return;
@@ -471,7 +761,11 @@ impl PenZoneState {
         let Some(((low, high), evidence)) = pen_zone_seed(bis, entry + 1) else {
             return;
         };
-        if let Some(previous) = zones.last() {
+        if let Some(previous) = zones.last()
+            && !previous
+                .break_component
+                .is_some_and(|broken_at| entry >= broken_at)
+        {
             let detached = low > previous.high || high < previous.low;
             // Reusing the preceding departure is legitimate; reusing an
             // in-core entry to manufacture a detached zone is not.
@@ -517,8 +811,14 @@ impl PenZoneState {
 /// 已成立的中枢，以及还在等同向出中枢笔的候选（核心已由首组三笔固定）。候选按最新的笔展示，
 /// 后面的笔推翻时随重算重画（用户 2026-12-08）；后起的候选与更早候选的核心重叠，只算那个核心的
 /// 延伸（课程 07.3），不另列。
-fn derive_pen_zones(bis: &[BI]) -> (Vec<PenZone>, Vec<PenZone>) {
-    let PenZoneState { zones, candidates } = PenZoneState::from_bis(bis);
+fn derive_pen_zones(
+    bis: &[BI],
+    segments: &SegmentAnalysis,
+    pen_segments: &[PenAsSegment],
+) -> (Vec<PenZone>, Vec<PenZone>) {
+    let PenZoneState {
+        zones, candidates, ..
+    } = PenZoneState::from_bis(bis, segments, pen_segments);
     let mut forming = Vec::new();
     let mut shown: Vec<(f64, f64)> = Vec::new();
     for candidate in candidates {
@@ -548,6 +848,7 @@ fn derive_pen_zones(bis: &[BI]) -> (Vec<PenZone>, Vec<PenZone>) {
                 first_three,
                 upper_points: candidate.evidence.upper_points,
                 lower_points: candidate.evidence.lower_points,
+                exit_component: None,
                 completion_component: component_end,
                 completion_time: now,
                 completion_basis: "awaiting_same_direction_exit".into(),
@@ -561,6 +862,11 @@ fn derive_pen_zones(bis: &[BI]) -> (Vec<PenZone>, Vec<PenZone>) {
                 third_point_attempts: vec![],
                 phase_transition: None,
             },
+            formation_far_end: None,
+            break_component: None,
+            level_up: None,
+            latest_level_points: vec![],
+            maintenance: None,
         });
     }
     (zones, forming)
@@ -574,7 +880,9 @@ pub(crate) fn derive_expected_structure(
     cutoff: chrono::DateTime<chrono::Utc>,
 ) -> ExpectedStructure {
     use crate::objects::{bi::BIBuilder, fx::FXBuilder, mark::Mark};
-    let mut state = PenZoneState::from_bis(fixed);
+    // 预期笔是现有的假设数据。只由实际输出的线段决定正式中枢的级别与维持。
+    let segments = SegmentAnalysis::default();
+    let mut state = PenZoneState::from_bis(fixed, &segments, &[]);
     let formal_zones = state.zones.len();
     let mut bis = fixed.to_vec();
     let mut departures = Vec::new();
@@ -616,7 +924,7 @@ pub(crate) fn derive_expected_structure(
                 .expect("display movement is buildable"),
         );
         let previous_count = state.zones.len();
-        state.advance(&bis, bis.len() - 1);
+        state.advance(&bis, bis.len() - 1, &segments, &[]);
         if state.zones.len() > previous_count {
             let formed = state.zones.last().expect("new expected zone exists");
             departures.push(
@@ -693,16 +1001,28 @@ pub(crate) fn derive_expected_structure(
 
 /// Derive all reusable structures from one immutable, completed-pen sequence.
 pub fn derive_structure_analysis(bis: &[BI]) -> Result<StructureAnalysis, StructureError> {
+    derive_structure_analysis_with(bis, &[])
+}
+
+/// 同上，另给出大一级别的笔，用来认出看成线段的一笔。
+pub fn derive_structure_analysis_with(
+    bis: &[BI],
+    higher: &[HigherLevelPen],
+) -> Result<StructureAnalysis, StructureError> {
     validate_bis(bis)?;
     let segments = derive_line_segments(bis)?;
-    let (zones, forming_zones) = derive_pen_zones(bis);
+    let pen_segments = pens_as_segments(bis, &segments.finished, higher);
+    let (zones, forming_zones) = derive_pen_zones(bis, &segments, &pen_segments);
+    let walks = walks::derive_walks(bis, &zones, &forming_zones, &pen_segments);
     Ok(StructureAnalysis {
         algorithm_version: STRUCTURE_ALGORITHM_VERSION.to_string(),
         bis: bis.to_vec(),
+        confirmed_pen_count: bis.len(),
         fractals: bis.iter().flat_map(|bi| bi.fxs.clone()).collect(),
         segments,
         zones,
         forming_zones,
+        walks,
         expected_structure: Default::default(),
     })
 }

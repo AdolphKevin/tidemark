@@ -1,4 +1,4 @@
-// 潮痕结构窗口：K 线、均线、成交量、MACD、笔、线段、中枢，以及手画结构、选中调整与导出。分型不在图上标出。
+// 潮痕结构窗口：K 线、均线、成交量、MACD、笔、线段、中枢（级别、维持）、走势分解、买卖点，以及手画结构、选中调整与导出。分型不在图上标出。
 // 数据由 TidemarkChart.load(payload) 注入（tidemark/structure-view v1）；不在 tidemark 里（直接用浏览器打开）时读 sample/payload.js。
 // 与 Swift 的消息：window.webkit.messageHandlers.tidemark.postMessage({type: "ready" | "recompute" | "export" | "level", ...})。
 // 最新 K 线由 TidemarkChart.updateLevel(级别, {bars, ma, macd}) 接在结构后面，结构不变；setLiveNote 写取数失败的原因。
@@ -25,6 +25,10 @@
     segment: "#d79a3e",
     zoneFill: "rgba(94,141,199,0.10)",
     zoneLine: "rgba(94,141,199,0.60)",
+    zoneBigLine: "rgba(111,154,208,0.95)",
+    zoneBig: "#6f9ad0",
+    maintainFill: "rgba(94,141,199,0.045)",
+    maintainLine: "rgba(111,154,208,0.75)",
     user: "#45c4c9",
     userFill: "rgba(69,196,201,0.08)",
     guide: "rgba(69,196,201,0.7)",
@@ -34,6 +38,11 @@
     up: { label: "上涨", solid: "#d9776c", line: "rgba(217,119,108,0.95)", fill: "rgba(217,119,108,0.10)" },
     down: { label: "下跌", solid: "#5fae7e", line: "rgba(95,174,126,0.95)", fill: "rgba(95,174,126,0.10)" },
   };
+  // 系统结构上的文字（用户 2026-12-09：同级别分解与中枢维持两个视角）
+  const POINT_LABEL = { buy1: "一买", buy2: "二买", buy3: "三买", buy2_like: "类二买", buy_ext: "扩展买", sell1: "一卖", sell2: "二卖", sell3: "三卖" };
+  const SUBTYPE_LABEL = { trend: "趋势背驰", consolidation: "盘背", quasi: "类盘背" };
+  const WALK_LABEL = { trend: "趋势", consolidation: "盘整" };
+  const FONT = '11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
   const KINDS = { pen: "pens", segment: "segments", zone: "zones" };
   const PREFIX = { pen: "MB", segment: "ML", zone: "MZ" };
   const HIT = 6;           // 点中图形的容差（像素）
@@ -188,6 +197,17 @@
     return { l: Math.min(x1, x2), r: Math.max(x1, x2), t: Math.min(y1, y2), b: Math.max(y1, y2) };
   }
 
+  // 仍在维持的旧中枢：核心上下沿从分解链交接处往右延长，到退出维持为止；还在维持的延到最新一根 K 线
+  function maintainXY(z) {
+    const m = z.maintain;
+    if (!m) return null;
+    const ia = idxOf(m.from), ib = m.to ? idxOf(m.to) : state.bars.length - 1;
+    if (ia == null || ib == null) return null;
+    const x1 = xOf(ia), x2 = xOf(ib), y1 = yOf(z.high), y2 = yOf(z.low);
+    if ([x1, x2, y1, y2].some(v => v == null)) return null;
+    return { l: Math.min(x1, x2), r: Math.max(x1, x2), t: Math.min(y1, y2), b: Math.max(y1, y2) };
+  }
+
   // ---------- 吸附 ----------
   // 笔、段：光标在 K 线中点以上吸附高点，以下吸附低点。中枢：离高点或低点不到 MAGNET 像素时吸附，否则取光标价。
   function snapAt(x, y, mode) {
@@ -233,7 +253,7 @@
   }
 
   function pill(ctx, text, left, top, color) {
-    ctx.font = '11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.font = FONT;
     const w = ctx.measureText(text).width + 10, h = 16;
     ctx.setLineDash([]);
     ctx.fillStyle = "rgba(23,24,26,0.9)";
@@ -249,7 +269,7 @@
     return w;
   }
   function pillWidth(ctx, text) {
-    ctx.font = '11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.font = FONT;
     return ctx.measureText(text).width + 10;
   }
 
@@ -275,13 +295,120 @@
     ctx.stroke();
   }
 
+  function maintainBand(ctx, g) {
+    if (!g) return;
+    ctx.fillStyle = C.maintainFill;
+    ctx.fillRect(g.l, g.t, g.r - g.l, g.b - g.t);
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = C.maintainLine;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(g.l, g.t + 0.5); ctx.lineTo(g.r, g.t + 0.5);
+    ctx.moveTo(g.l, g.b + 0.5); ctx.lineTo(g.r, g.b + 0.5);
+    ctx.stroke();
+  }
+
+  // 高一级的中枢标“高一级”，还在维持的旧中枢在延长线右端标“维持中”
+  function drawZoneLabels(ctx, lv) {
+    for (const z of lv.zones) {
+      const g = z.level === 2 ? zoneXY(z) : null;
+      // 框的左边滚出画面时，标签贴着画面左边，仍在框内
+      const w = g ? pillWidth(ctx, "高一级") : 0;
+      if (g && g.r - w - 4 >= 4 && g.l < plotWidth()) {
+        pill(ctx, "高一级", clamp(g.l + 4, 4, g.r - w - 4), g.b - g.t >= 22 ? g.t + 4 : g.t - 20, C.zoneBig);
+      }
+      const m = z.maintain && !z.maintain.to ? maintainXY(z) : null;
+      if (m) pill(ctx, "维持中", Math.max(m.l + 4, m.r - pillWidth(ctx, "维持中") - 4), m.t - 20, C.zoneBig);
+    }
+  }
+
+  // 走势分解画在主图底边：上涨色是向上的走势，下跌色是向下的，灰色是没有新中枢的一段；没走完的画虚线。
+  // 按线段分解的几段（kind 为 segment）也用涨跌色，文字写“线段上”“线段下”
+  function walkText(w) {
+    if (w.kind === "no_zone") return "无新中枢";
+    // 线段、线段之后的一笔同时是大一级别的一笔时看成线段，这几段按线段分解，不立笔中枢（用户 2026-12-09）
+    if (w.kind === "segment") return `${w.pen_as_segment ? "一笔看成线段" : "线段"}${w.direction === "up" ? "上" : "下"}`;
+    const count = w.kind === "trend" ? ` ${w.zones.length}枢` : "";
+    const tail = w.forming ? "（候选）" : w.completed ? "" : "（进行中）";
+    return `${WALK_LABEL[w.kind] || ""}${w.direction === "up" ? "上" : "下"}${count}${tail}`;
+  }
+  function drawWalks(ctx, lv) {
+    const y = mainHeight() - 9;
+    ctx.save();
+    ctx.font = FONT;
+    ctx.textBaseline = "middle";
+    for (const w of lv.walks || []) {
+      const ia = idxOf(w.from.t), ib = idxOf(w.to.t);
+      const x1 = ia == null ? null : xOf(ia), x2 = ib == null ? null : xOf(ib);
+      if (x1 == null || x2 == null) continue;
+      const color = w.kind === "no_zone" || !MARK[w.direction] ? C.text : MARK[w.direction].solid;
+      ctx.globalAlpha = w.kind === "no_zone" ? 0.7 : 0.95;
+      ctx.setLineDash(w.completed && !w.forming ? [] : [5, 4]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x1 + 1.5, y - 4);
+      ctx.lineTo(x1 + 1.5, y);
+      ctx.lineTo(x2 - 1.5, y);
+      if (w.completed) ctx.lineTo(x2 - 1.5, y - 4);
+      ctx.stroke();
+      const text = walkText(w);
+      const tw = ctx.measureText(text).width;
+      const l = Math.max(x1, 0), r = Math.min(x2, plotWidth());
+      if (r - l < tw + 12) continue;
+      const tx = (l + r - tw) / 2;
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "rgba(23,24,26,0.88)";
+      ctx.fillRect(tx - 4, y - 19, tw + 8, 14);
+      ctx.fillStyle = color;
+      ctx.fillText(text, tx, y - 12);
+    }
+    ctx.restore();
+  }
+
+  // 买卖点标在笔端点旁：买点在低点下方往下排，卖点在高点上方往上排。“维·”是中枢维持视角，“段”是线段级，
+  // “?”是候选；回到核心而失效的三类点调淡
+  function pointText(p) {
+    const head = p.view === "maintain" ? (p.scope === "segment" ? "维·段" : "维·") : "";
+    const sub = p.subtype && SUBTYPE_LABEL[p.subtype] ? `·${SUBTYPE_LABEL[p.subtype]}` : "";
+    return `${head}${POINT_LABEL[p.kind] || p.kind}${sub}${p.confirmed_at ? "" : "?"}`;
+  }
+  function drawPoints(ctx, lv) {
+    const placed = [];
+    for (const p of lv.points || []) {
+      const i = idxOf(p.t);
+      const x = i == null ? null : xOf(i), y = yOf(p.price);
+      if (x == null || y == null) continue;
+      const buy = String(p.kind).startsWith("buy");
+      const text = pointText(p);
+      const w = pillWidth(ctx, text);
+      const left = x - w / 2;
+      // 同一端点的几个点、缩小后挤在一起的点，顺着各自的方向一格一格让开
+      let top = buy ? y + 7 : y - 23;
+      for (let n = 0; n < 8 && placed.some(r => left < r.l + r.w + 2 && r.l < left + w + 2 && Math.abs(r.t - top) < 18); n++) {
+        top += buy ? 19 : -19;
+      }
+      placed.push({ l: left, t: top, w });
+      ctx.save();
+      if (p.failed_at) ctx.globalAlpha = 0.6;
+      pill(ctx, text, left, top, MARK[buy ? "up" : "down"].solid);
+      ctx.restore();
+    }
+  }
+
   const zoneColors = z => (z.direction && MARK[z.direction]) || { solid: C.user, line: C.user, fill: C.userFill };
   function level() { return state.payload && state.payload.levels[state.level]; }
 
   function drawBelow(ctx) {
     const lv = level();
     if (!lv) return;
-    if (state.showStructure) for (const z of lv.zones) box(ctx, zoneXY(z), C.zoneFill, C.zoneLine, !!z.forming);
+    if (state.showStructure) {
+      for (const z of lv.zones) {
+        maintainBand(ctx, maintainXY(z));
+        box(ctx, zoneXY(z), C.zoneFill, z.level === 2 ? C.zoneBigLine : C.zoneLine, !!z.forming, z.level === 2 ? 1.8 : 1);
+      }
+    }
     for (const z of currentDrawings().zones) {
       const c = zoneColors(z);
       box(ctx, zoneXY(z), c.fill, c.line, true, isSelected("zone", z.id) ? 1.6 : 1);
@@ -296,6 +423,9 @@
     if (state.showStructure) {
       for (const p of lv.pens) strokeLine(ctx, systemLine(p.from, p.to), C.pen, 1.3, false);
       for (const s of lv.segments) strokeLine(ctx, systemLine(s.from, s.to), C.segment, 2.2, !s.completed);
+      drawZoneLabels(ctx, lv);
+      drawWalks(ctx, lv);
+      drawPoints(ctx, lv);
     }
     const mine = currentDrawings();
     for (const p of mine.pens) strokeLine(ctx, lineXY(p), C.user, isSelected("pen", p.id) ? 2.2 : 1.6, true);
@@ -445,6 +575,7 @@
 
     for (const btn of $("levels").children) btn.setAttribute("aria-selected", String(btn.dataset.level === key));
     renderMeta();
+    renderNotes();
     renderLegend(n - 1);
     renderInfo();
     renderCount();
@@ -544,6 +675,21 @@
     $("meta").textContent = `${adj} · 结构计算于 ${state.payload.computed_at || "—"}${live}${forming}`;
   }
 
+  // 结构图例：只列这张图上出现了的标记，写在均线读数下面（说明写在页面文字里，不用悬停提示）
+  function renderNotes() {
+    const lv = level();
+    const parts = [];
+    if (state.showStructure && lv) {
+      const zones = lv.zones || [];
+      if (zones.some(z => z.level === 2)) parts.push("粗框：线段重叠出的高一级中枢");
+      if (zones.some(z => z.maintain)) parts.push("虚线延长：新中枢没长到同级别，旧中枢仍在维持");
+      if ((lv.walks || []).length) parts.push("底边色带：走势分解");
+      if ((lv.walks || []).some(w => w.pen_as_segment)) parts.push("一笔看成线段：这一笔同时是大一级别的一笔，这几段按线段分解，中枢到大一级别看");
+      if ((lv.points || []).length) parts.push("买卖点：不带前缀的是同级别分解视角，“维·”是中枢维持视角，“段”是线段级，“?”是候选");
+    }
+    $("notes").textContent = parts.join(" · ");
+  }
+
   // 左上角只留均线的数值，兼作均线颜色的图例
   function renderLegend(i) {
     const lv = level();
@@ -590,6 +736,7 @@
     if (state.showStructure === Boolean(on)) return;
     state.showStructure = Boolean(on);
     $("toggle-structure").classList.toggle("on", state.showStructure);
+    renderNotes();
     overlay.refresh();
   }
 

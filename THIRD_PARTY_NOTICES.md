@@ -6,6 +6,8 @@
 
 Tidemark 保留严格成笔、分型强度、线段、笔中枢与预期结构计算，以及相关冻结数据和测试。迁入时删去 Python 绑定、表格和 Arrow 转换、其他分析工具与指标。产品入口接收已有类型的 K 线，在内存中做输入校验，固定使用严格成笔和最小笔长 5。旧默认成笔口径仅编入回归测试。
 
+`structure/view/src/points.rs` 将 chan-product 的 `chan_product/analysis/signals.py`（`czsc-buy-sell/4.2.0`，发布提交 [0146aca05bd263622f318807f87f744a20e8116c](https://github.com/AdolphKevin/chan-product/tree/0146aca05bd263622f318807f87f744a20e8116c)）中的买卖点规则移植到 Rust，沿用 [Apache 2.0](structure/czsc-core/LICENSE-APACHE)。Tidemark 增加两个视角的输出，并将尚未确认的末笔上的点标为候选。移植范围为点位规则与计算依据。
+
 ## 线段算法的设计参考
 
 特征序列线段分析由 chan-product 独立实现。设计与测试阶段参照了以下项目的状态组织、缺口处理和完成确认思路。参照范围为设计和交叉验证。

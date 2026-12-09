@@ -1,3 +1,4 @@
+use serde::Serialize;
 use serde_json::{Value, json};
 use tidemark_bars::{Bar, round_to};
 
@@ -22,7 +23,14 @@ pub fn moving_averages(bars: &[Bar]) -> Value {
     json!({ "5": series(5), "10": series(10), "20": series(20), "250": series(250) })
 }
 
-pub fn macd(bars: &[Bar]) -> Value {
+#[derive(Serialize)]
+pub struct Macd {
+    pub dif: Vec<f64>,
+    pub dea: Vec<f64>,
+    pub hist: Vec<f64>,
+}
+
+pub fn macd(bars: &[Bar]) -> Macd {
     let mut dif = Vec::with_capacity(bars.len());
     let mut dea = Vec::with_capacity(bars.len());
     let mut hist = Vec::with_capacity(bars.len());
@@ -42,7 +50,7 @@ pub fn macd(bars: &[Bar]) -> Value {
         dea.push(round(signal));
         hist.push(round((difference - round(signal)) * 2.0));
     }
-    json!({ "dif": dif, "dea": dea, "hist": hist })
+    Macd { dif, dea, hist }
 }
 
 fn ema(previous: f64, value: f64, period: f64) -> f64 {

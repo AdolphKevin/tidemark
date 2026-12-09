@@ -149,6 +149,19 @@ kbd {
 .legend .ma20 { color: var(--ma20); }
 .legend .ma250 { color: var(--ma250); }
 
+/* 结构图例：图上的标记是什么意思，写在均线读数下面 */
+.notes {
+  position: absolute;
+  top: 26px;
+  left: 10px;
+  z-index: 3;
+  pointer-events: none;
+  max-width: 70%;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
 /* 光标旁的单根 K 线信息 */
 .info {
   position: absolute;

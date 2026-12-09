@@ -122,7 +122,7 @@ struct TidemarkCLI {
                 "bar_count": bars.count, "first_time": bars.first?.first ?? missing,
                 "last_time": bars.last?.first ?? missing, "last_bar": bars.last as Any? ?? missing,
             ]
-            for (key, count) in [("pens", 6), ("segments", 2), ("zones", 3), ("fractals", 4)] {
+            for (key, count) in [("pens", 6), ("segments", 2), ("zones", 3), ("walks", 5), ("fractals", 4), ("points", 8)] {
                 short[key] = Array((level[key] as? [Any] ?? []).suffix(count))
             }
             for key in ["ma", "macd"] {

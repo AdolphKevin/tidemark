@@ -1,4 +1,5 @@
 mod indicators;
+mod points;
 
 use std::{
     collections::BTreeMap,
@@ -9,9 +10,13 @@ use std::{
 
 use chrono::NaiveDateTime;
 use czsc_core::{
-    analyze_bars,
+    HigherLevelPen, analyze_bars_with_higher_pens,
     objects::{
-        bar::RawBar, direction::Direction, freq::Freq, mark::Mark, structure::PenZoneDirection,
+        bar::RawBar,
+        direction::Direction,
+        freq::Freq,
+        mark::Mark,
+        structure::{PenZoneDirection, WalkKind},
     },
 };
 use serde::Deserialize;
@@ -106,6 +111,9 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
     };
 
     let mut levels = serde_json::Map::new();
+    // 级别从大到小算，上一个级别的笔交给下一个级别，用来认出同时也是大级别一笔的笔。
+    // 大一级别没算出来时不判；日线没有更大的级别。
+    let mut higher: Vec<HigherLevelPen> = Vec::new();
     for period in Period::ALL {
         let result = (|| {
             if let Some(error) = errors.remove(&period) {
@@ -117,18 +125,23 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
             if let Some(steps) = steps.as_ref().map_err(String::clone)? {
                 forward_adjust(&mut bars, steps, input.precision)?;
             }
-            build_level(period, &input.symbol, requested_adjustment, bars)
+            build_level(period, &input.symbol, requested_adjustment, bars, &higher)
         })();
-        levels.insert(
-            period.key().to_owned(),
-            result.unwrap_or_else(|error| {
+        let level = match result {
+            Ok((level, pens)) => {
+                higher = pens;
+                level
+            }
+            Err(error) => {
+                higher.clear();
                 json!({
                     "label": period.label(), "adjustment": requested_adjustment, "error": error,
-                    "bars": [], "fractals": [], "pens": [], "segments": [], "zones": [],
+                    "bars": [], "fractals": [], "pens": [], "segments": [], "zones": [], "walks": [], "points": [],
                     "ma": indicators::moving_averages(&[]), "macd": indicators::macd(&[])
                 })
-            }),
-        );
+            }
+        };
+        levels.insert(period.key().to_owned(), level);
     }
     Ok(json!({
         "schema": "tidemark/structure-view", "version": 1,
@@ -137,12 +150,14 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
     }))
 }
 
+/// 返回这个级别的页面数据，以及它的笔（按所在 K 线的时间范围表示），供小一级别判断。
 fn build_level(
     period: Period,
     symbol: &str,
     adjustment: &str,
     bars: Vec<Bar>,
-) -> Result<Value, String> {
+    higher: &[HigherLevelPen],
+) -> Result<(Value, Vec<HigherLevelPen>), String> {
     let symbol: Arc<str> = symbol.into();
     let freq = match period {
         Period::Daily => Freq::D,
@@ -150,7 +165,7 @@ fn build_level(
         Period::FifteenMinutes => Freq::F15,
         Period::FiveMinutes => Freq::F5,
     };
-    let analysis = analyze_bars(
+    let analysis = analyze_bars_with_higher_pens(
         bars.iter()
             .enumerate()
             .map(|(index, bar)| RawBar {
@@ -166,8 +181,29 @@ fn build_level(
                 amount: 0.0,
             })
             .collect(),
+        higher,
     )
     .map_err(|error| error.to_string())?;
+
+    let ends: Vec<_> = bars.iter().map(|bar| bar.end.and_utc()).collect();
+    let window = |time: chrono::DateTime<chrono::Utc>| {
+        let index = ends.partition_point(|end| *end < time);
+        let after = index
+            .checked_sub(1)
+            .map_or(chrono::DateTime::<chrono::Utc>::MIN_UTC, |previous| {
+                ends[previous]
+            });
+        (after, ends.get(index).copied().unwrap_or(time))
+    };
+    let own_pens: Vec<_> = analysis
+        .bis
+        .iter()
+        .map(|pen| HigherLevelPen {
+            direction: pen.direction,
+            start: window(pen.fx_a.dt),
+            end: window(pen.fx_b.dt),
+        })
+        .collect();
 
     let time = |value: chrono::DateTime<chrono::Utc>| period.format(value.naive_utc());
     let point = |dt, price| json!({"t": time(dt), "price": price});
@@ -207,27 +243,72 @@ fn build_level(
             })
         })
         .collect();
-    // 已成立的中枢在前，三笔核心已定、还在等同向出中枢笔的候选在后，标 forming。
+    let completed_walk_ends: BTreeMap<_, _> = analysis
+        .walks
+        .iter()
+        .filter(|walk| {
+            walk.completed && matches!(walk.kind, WalkKind::Trend | WalkKind::Consolidation)
+        })
+        .filter_map(|walk| walk.zone_ids.last().map(|&id| (id, walk.to.time)))
+        .collect();
+    // 已完成走势的末中枢按走势终点画框，同时从该时刻显示维持视角。
     let zones: Vec<_> = analysis
         .zones
         .iter()
         .map(|zone| (zone, false))
         .chain(analysis.forming_zones.iter().map(|zone| (zone, true)))
-        .map(|(zone, forming)| json!({
-            "start": time(zone.start_time), "end": time(zone.end_time), "low": zone.low, "high": zone.high,
-            "direction": match zone.evidence.direction {
-                PenZoneDirection::Up => "up", PenZoneDirection::Down => "down"
-            },
-            "forming": forming
-        }))
+        .map(|(zone, forming)| {
+            let walk_end = completed_walk_ends.get(&zone.id()).copied();
+            json!({
+                "id": zone.id(), "level": zone.level(), "level_up": zone.level_up.map(time),
+                "maintain": zone.maintenance.as_ref().map(|item| json!({
+                    "from": time(walk_end.unwrap_or(item.from)), "to": item.to.map(time), "end": time(item.end),
+                    "reason": item.reason,
+                })),
+                "level_points": zone.level_points().map(|event| json!({
+                    "kind": event.kind, "t": time(event.time), "price": event.price,
+                })).collect::<Vec<_>>(),
+                "start": time(zone.start_time), "end": time(walk_end.unwrap_or(zone.end_time)), "low": zone.low, "high": zone.high,
+                "direction": match zone.evidence.direction {
+                    PenZoneDirection::Up => "up", PenZoneDirection::Down => "down"
+                },
+                "forming": forming
+            })
+        })
+        .collect();
+    let walks: Vec<_> = analysis
+        .walks
+        .iter()
+        .map(|walk| {
+            let mut output = json!({
+                "kind": walk.kind,
+                "direction": if walk.direction == Direction::Up { "up" } else { "down" },
+                "zones": walk.zone_ids,
+                "from": point(walk.from.time, walk.from.price),
+                "to": point(walk.to.time, walk.to.price),
+                "completed": walk.completed,
+                "forming": walk.forming,
+            });
+            if walk.pen_as_segment {
+                output["pen_as_segment"] = Value::Bool(true);
+            }
+            output
+        })
         .collect();
     let ma = indicators::moving_averages(&bars);
     let macd = indicators::macd(&bars);
-    Ok(json!({
-        "label": period.label(), "adjustment": adjustment, "ma": ma, "macd": macd,
-        "bars": bars.into_iter().map(|bar| bar.row).collect::<Vec<_>>(),
-        "fractals": fractals, "pens": pens, "segments": segments, "zones": zones
-    }))
+    let points = points::build_points(&bars, &macd, &analysis)?
+        .iter()
+        .map(|signal| signal.to_json(time))
+        .collect::<Vec<_>>();
+    Ok((
+        json!({
+            "label": period.label(), "adjustment": adjustment, "ma": ma, "macd": macd,
+            "bars": bars.into_iter().map(|bar| bar.row).collect::<Vec<_>>(),
+            "fractals": fractals, "pens": pens, "segments": segments, "zones": zones, "walks": walks, "points": points
+        }),
+        own_pens,
+    ))
 }
 
 /// Append bars newer than the last computed view, the forming bar included, and
@@ -357,7 +438,12 @@ mod tests {
         let result = live(frozen, tail, Value::Null).unwrap();
         assert_eq!(
             times(&result),
-            ["2026-12-08 14:30", "2026-12-08 15:00", "2026-12-09 10:00", "2026-12-09 10:30"]
+            [
+                "2026-12-08 14:30",
+                "2026-12-08 15:00",
+                "2026-12-09 10:00",
+                "2026-12-09 10:30"
+            ]
         );
         // The computed bars stay as they were; only newer bars come from the tail.
         assert_eq!(result["bars"][1][4], 10.2);
