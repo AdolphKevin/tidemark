@@ -37,6 +37,7 @@ let testSources = [
 // Files inside domain directories that are not Swift sources of any target.
 let nonSourceFiles = [
     "app/Info.plist",
+    "app/icon",  // 图标和生成它的脚本，由 build.sh 拷进应用
 ]
 
 let structureSources = [

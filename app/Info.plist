@@ -8,6 +8,8 @@
 	<string>潮痕</string>
 	<key>CFBundleExecutable</key>
 	<string>Tidemark</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.tidemark</string>
 	<key>CFBundleInfoDictionaryVersion</key>

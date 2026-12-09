@@ -17,4 +17,4 @@ related: ["decisions/2026-12-08-structure-window-web-chart.md", "decisions/2026-
 
 ### 后果
 
-开着窗口时程序坞多一个 Tidemark 图标。App 目前没有图标文件，程序坞和 ⌘Tab 里显示系统的通用图标。
+开着窗口时程序坞多一个 Tidemark 图标。图标是 `app/icon/AppIcon.icns`（夜色海面上升起的红涨绿跌 K 线，浪头亮线是“潮痕”），由 `swift app/icon/make-icon.swift` 生成，`build.sh` 拷进应用；改图样改脚本再生成，不手工改 icns。
