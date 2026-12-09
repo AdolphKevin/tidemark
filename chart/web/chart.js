@@ -1,4 +1,4 @@
-// 潮痕结构窗口：K 线、均线、成交量、MACD、笔、线段、中枢（级别、维持）、走势分解、买卖点，以及手画结构、选中调整与导出。分型不在图上标出。
+// 潮痕结构窗口：K 线、均线、成交量、MACD、笔、线段、中枢（级别、维持、涨跌着色）、走势分解、买卖点、结构编号，以及手画结构、选中调整与导出。分型不在图上标出。
 // 数据由 TidemarkChart.load(payload) 注入（tidemark/structure-view v1）；不在 tidemark 里（直接用浏览器打开）时读 sample/payload.js。
 // 与 Swift 的消息：window.webkit.messageHandlers.tidemark.postMessage({type: "ready" | "recompute" | "export" | "level", ...})。
 // 最新 K 线由 TidemarkChart.updateLevel(级别, {bars, ma, macd}) 接在结构后面，结构不变；setLiveNote 写取数失败的原因。
@@ -23,12 +23,6 @@
     dea: "#c8a951",
     pen: "rgba(226,226,226,0.85)",
     segment: "#d79a3e",
-    zoneFill: "rgba(94,141,199,0.10)",
-    zoneLine: "rgba(94,141,199,0.60)",
-    zoneBigLine: "rgba(111,154,208,0.95)",
-    zoneBig: "#6f9ad0",
-    maintainFill: "rgba(94,141,199,0.045)",
-    maintainLine: "rgba(111,154,208,0.75)",
     user: "#45c4c9",
     userFill: "rgba(69,196,201,0.08)",
     guide: "rgba(69,196,201,0.7)",
@@ -38,6 +32,13 @@
     up: { label: "上涨", solid: "#d9776c", line: "rgba(217,119,108,0.95)", fill: "rgba(217,119,108,0.10)" },
     down: { label: "下跌", solid: "#5fae7e", line: "rgba(95,174,126,0.95)", fill: "rgba(95,174,126,0.10)" },
   };
+  // 系统算出的中枢按进入方向着色，红涨绿跌，和走势色带、手画中枢的标记同一套颜色：
+  // 框线比 K 线亮一档，底色很淡；高一级的框线更实；维持段的底色更淡
+  const ZONE = {
+    up: { solid: "#d9776c", line: "rgba(217,119,108,0.75)", bigLine: "rgba(230,132,120,1)", fill: "rgba(217,119,108,0.13)", formingFill: "rgba(217,119,108,0.07)", maintainFill: "rgba(217,119,108,0.045)", maintainLine: "rgba(217,119,108,0.6)" },
+    down: { solid: "#5fae7e", line: "rgba(95,174,126,0.75)", bigLine: "rgba(110,192,142,1)", fill: "rgba(95,174,126,0.13)", formingFill: "rgba(95,174,126,0.07)", maintainFill: "rgba(95,174,126,0.045)", maintainLine: "rgba(95,174,126,0.6)" },
+  };
+  const zoneTone = z => ZONE[z.direction] || ZONE.up;
   // 系统结构上的文字（用户 2026-12-09：同级别分解与中枢维持两个视角）
   const POINT_LABEL = { buy1: "一买", buy2: "二买", buy3: "三买", buy2_like: "类二买", buy_ext: "扩展买", sell1: "一卖", sell2: "二卖", sell3: "三卖" };
   const SUBTYPE_LABEL = { trend: "趋势背驰", consolidation: "盘背", quasi: "类盘背" };
@@ -45,6 +46,8 @@
   const FONT = '11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
   const KINDS = { pen: "pens", segment: "segments", zone: "zones" };
   const PREFIX = { pen: "MB", segment: "ML", zone: "MZ" };
+  // 系统结构的编号前缀，与手画的 MB、ML、MZ 对应；数字是结构 JSON 里的 no
+  const SYSTEM_PREFIX = { pen: "B", segment: "L", zone: "Z" };
   const HIT = 6;           // 点中图形的容差（像素）
   const MAGNET = 7;        // 画中枢时离 K 线高低点这么近就吸附
   const HISTORY_LIMIT = 300;
@@ -58,6 +61,7 @@
     level: "30m",
     showMA: true,
     showStructure: true,
+    showNumbers: false, // 按 N 显示笔、线段、中枢的编号，反馈结构时按编号说
     tool: "view",
     draft: null,      // 正在画的图：{kind, a, b}
     snap: null,       // 吸附位置：{i, value, side}，i 或 value 为 null 时只画一条指引线
@@ -242,9 +246,10 @@
   }
   const systemLine = (a, b) => lineXY({ points: [{ time: a.t, value: a.price }, { time: b.t, value: b.price }] });
 
+  // dashed 为 true 时画 5-4 虚线，也可以直接给虚线样式
   function box(ctx, g, fill, line, dashed, width = 1) {
     if (!g) return;
-    ctx.setLineDash(dashed ? [5, 4] : []);
+    ctx.setLineDash(Array.isArray(dashed) ? dashed : dashed ? [5, 4] : []);
     ctx.fillStyle = fill;
     ctx.fillRect(g.l, g.t, g.r - g.l, g.b - g.t);
     ctx.strokeStyle = line;
@@ -295,12 +300,12 @@
     ctx.stroke();
   }
 
-  function maintainBand(ctx, g) {
+  function maintainBand(ctx, g, tone) {
     if (!g) return;
-    ctx.fillStyle = C.maintainFill;
+    ctx.fillStyle = tone.maintainFill;
     ctx.fillRect(g.l, g.t, g.r - g.l, g.b - g.t);
     ctx.setLineDash([6, 4]);
-    ctx.strokeStyle = C.maintainLine;
+    ctx.strokeStyle = tone.maintainLine;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(g.l, g.t + 0.5); ctx.lineTo(g.r, g.t + 0.5);
@@ -308,17 +313,61 @@
     ctx.stroke();
   }
 
-  // 高一级的中枢标“高一级”，还在维持的旧中枢在延长线右端标“维持中”
-  function drawZoneLabels(ctx, lv) {
+  // ---------- 标签让位 ----------
+  // 一帧里放下的标签记在 placed 里：中枢的标签往下让，笔和线段的编号碰上了就不标，放大后再看
+  const overlaps = (placed, l, t, w, h) => placed.some(r => l < r.l + r.w + 2 && r.l < l + w + 2 && t < r.t + r.h + 2 && r.t < t + h + 2);
+  function placedPill(ctx, placed, text, left, top, color) {
+    const w = pillWidth(ctx, text);
+    let t = top;
+    for (let n = 0; n < 4 && overlaps(placed, left, t, w, 16); n++) t += 19;
+    placed.push({ l: left, t, w, h: 16 });
+    pill(ctx, text, left, t, color);
+  }
+  // 框的左上角：框够高放在框里，不够高放在框上面；框的左边滚出画面时贴着画面左边，仍在框内
+  function cornerPill(ctx, placed, g, text, color) {
+    const w = pillWidth(ctx, text);
+    if (!g || g.r - w - 4 < 4 || g.l >= plotWidth()) return;
+    placedPill(ctx, placed, text, clamp(g.l + 4, 4, g.r - w - 4), g.b - g.t >= 22 ? g.t + 4 : g.t - 20, color);
+  }
+
+  const NUMBER_FONT = '10px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+  // 笔、线段的编号压在线上，先放中点，碰上别的标签就沿线挪；整个放进主图才标
+  function lineTag(ctx, placed, g, text, color) {
+    if (!g || !text) return;
+    ctx.font = NUMBER_FONT;
+    const w = Math.ceil(ctx.measureText(text).width) + 6, h = 13;
+    if (Math.hypot(g.x2 - g.x1, g.y2 - g.y1) < w + 10) return;
+    let spot = null;
+    for (const k of [0.5, 0.35, 0.65, 0.22, 0.78]) {
+      const l = Math.round(g.x1 + (g.x2 - g.x1) * k - w / 2), t = Math.round(g.y1 + (g.y2 - g.y1) * k - h / 2);
+      if (l < 0 || l + w > plotWidth() || t < 0 || t + h > mainHeight() || overlaps(placed, l, t, w, h)) continue;
+      spot = { l, t };
+      break;
+    }
+    if (!spot) return;
+    const { l, t } = spot;
+    placed.push({ l, t, w, h });
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(23,24,26,0.9)";
+    ctx.fillRect(l, t, w, h);
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, l + 3, t + h / 2 + 0.5);
+  }
+  const systemTag = (kind, item) => (item.no == null ? null : `${SYSTEM_PREFIX[kind]}${item.no}`);
+
+  // 中枢的标签：打开编号时写 Z 编号，高一级的写“高一级”；还在维持的旧中枢在延长线右端标“维持中”
+  function drawZoneLabels(ctx, lv, placed) {
     for (const z of lv.zones) {
-      const g = z.level === 2 ? zoneXY(z) : null;
-      // 框的左边滚出画面时，标签贴着画面左边，仍在框内
-      const w = g ? pillWidth(ctx, "高一级") : 0;
-      if (g && g.r - w - 4 >= 4 && g.l < plotWidth()) {
-        pill(ctx, "高一级", clamp(g.l + 4, 4, g.r - w - 4), g.b - g.t >= 22 ? g.t + 4 : g.t - 20, C.zoneBig);
-      }
+      const tone = zoneTone(z);
+      const number = state.showNumbers ? systemTag("zone", z) : null;
+      const text = [number, z.level === 2 ? "高一级" : null].filter(Boolean).join(" ");
+      if (text) cornerPill(ctx, placed, zoneXY(z), text, tone.solid);
       const m = z.maintain && !z.maintain.to ? maintainXY(z) : null;
-      if (m) pill(ctx, "维持中", Math.max(m.l + 4, m.r - pillWidth(ctx, "维持中") - 4), m.t - 20, C.zoneBig);
+      if (m) {
+        const tail = [number, "维持中"].filter(Boolean).join(" ");
+        placedPill(ctx, placed, tail, Math.max(m.l + 4, m.r - pillWidth(ctx, tail) - 4), m.t - 20, tone.solid);
+      }
     }
   }
 
@@ -400,13 +449,16 @@
   const zoneColors = z => (z.direction && MARK[z.direction]) || { solid: C.user, line: C.user, fill: C.userFill };
   function level() { return state.payload && state.payload.levels[state.level]; }
 
+  // 系统中枢的候选用短虚线，和手画中枢的长虚线分开
   function drawBelow(ctx) {
     const lv = level();
     if (!lv) return;
     if (state.showStructure) {
       for (const z of lv.zones) {
-        maintainBand(ctx, maintainXY(z));
-        box(ctx, zoneXY(z), C.zoneFill, z.level === 2 ? C.zoneBigLine : C.zoneLine, !!z.forming, z.level === 2 ? 1.8 : 1);
+        const tone = zoneTone(z);
+        maintainBand(ctx, maintainXY(z), tone);
+        box(ctx, zoneXY(z), z.forming ? tone.formingFill : tone.fill, z.level === 2 ? tone.bigLine : tone.line,
+          z.forming ? [3, 3] : false, z.level === 2 ? 1.8 : 1);
       }
     }
     for (const z of currentDrawings().zones) {
@@ -420,20 +472,33 @@
   function drawAbove(ctx, size) {
     const lv = level();
     if (!lv) return;
-    if (state.showStructure) {
+    const structure = state.showStructure;
+    const numbers = state.showNumbers;
+    if (structure) {
       for (const p of lv.pens) strokeLine(ctx, systemLine(p.from, p.to), C.pen, 1.3, false);
       for (const s of lv.segments) strokeLine(ctx, systemLine(s.from, s.to), C.segment, 2.2, !s.completed);
-      drawZoneLabels(ctx, lv);
-      drawWalks(ctx, lv);
-      drawPoints(ctx, lv);
     }
     const mine = currentDrawings();
     for (const p of mine.pens) strokeLine(ctx, lineXY(p), C.user, isSelected("pen", p.id) ? 2.2 : 1.6, true);
     for (const s of mine.segments) strokeLine(ctx, lineXY(s), C.user, isSelected("segment", s.id) ? 3.2 : 2.6, true);
+    // 标签按中枢、手画、线段、笔的先后让位
+    const placed = [];
+    if (structure) drawZoneLabels(ctx, lv, placed);
     for (const z of mine.zones) {
-      if (!z.direction || !MARK[z.direction]) continue;
-      const g = zoneXY(z);
-      if (g) pill(ctx, MARK[z.direction].label, g.l + 4, g.b - g.t >= 22 ? g.t + 4 : g.t - 20, MARK[z.direction].solid);
+      const mark = z.direction && MARK[z.direction];
+      const text = [numbers ? z.id : null, mark ? mark.label : null].filter(Boolean).join(" ");
+      if (text) cornerPill(ctx, placed, zoneXY(z), text, mark ? mark.solid : C.user);
+    }
+    if (numbers) {
+      for (const p of [...mine.segments, ...mine.pens]) lineTag(ctx, placed, lineXY(p), p.id, C.user);
+      if (structure) {
+        for (const s of lv.segments) lineTag(ctx, placed, systemLine(s.from, s.to), systemTag("segment", s), C.segment);
+        for (const p of lv.pens) lineTag(ctx, placed, systemLine(p.from, p.to), systemTag("pen", p), C.pen);
+      }
+    }
+    if (structure) {
+      drawWalks(ctx, lv);
+      drawPoints(ctx, lv);
     }
     const d = state.draft;
     if (d) {
@@ -722,6 +787,12 @@
     overlay.refresh();
   }
 
+  function setNumbersVisible(on) {
+    state.showNumbers = Boolean(on);
+    $("toggle-numbers").classList.toggle("on", state.showNumbers);
+    overlay.refresh();
+  }
+
   function syncCapsLock(event) {
     if (event && typeof event.getModifierState === "function") setStructureVisible(!event.getModifierState("CapsLock"));
   }
@@ -734,10 +805,9 @@
     }
     if (e.key === "CapsLock") { syncCapsLock(e); return; }
     syncCapsLock(e);
-    if (e.key === "Escape") {
-      if (state.drag) cancelDrag();
-      else if (state.selected) select(null);
-      else setTool("view");
+    if (e.key === "Escape") { cancelCurrent(); return; }
+    if (e.code === "KeyN" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (!e.repeat) setNumbersVisible(!state.showNumbers);
       return;
     }
     if ((e.key === "Delete" || e.key === "Backspace") && state.selected && !state.drag) { e.preventDefault(); deleteSelected(); return; }
@@ -767,12 +837,20 @@
 
   // ---------- 画图 ----------
   const HINTS = {
-    pen: "画笔：点起点，再点终点，端点吸附到虚线标出的 K 线高点或低点 · 画好后回到 ↖ 点选可调整 · Esc 退出",
-    segment: "画线段：点起点，再点终点，端点吸附到虚线标出的 K 线高点或低点 · 画好后回到 ↖ 点选可调整 · Esc 退出",
-    zone: "画中枢：点一个角，再点对角，靠近 K 线高低点时吸附 · 画好后回到 ↖ 点选，可调整、标上涨或下跌 · Esc 退出",
-    line: "拖端点改位置，端点吸附到 K 线高低点 · 拖线身整体平移 · Delete 删除 · Esc 取消选中",
-    zoneSelected: "拖边或角改范围，拖框内整体平移 · 上方按钮标上涨或下跌 · Delete 删除 · Esc 取消选中",
+    pen: "画笔：点起点，再点终点，端点吸附到虚线标出的 K 线高点或低点 · 画好后回到 ↖ 点选可调整 · 右键或 Esc 取消，再按一次退出",
+    segment: "画线段：点起点，再点终点，端点吸附到虚线标出的 K 线高点或低点 · 画好后回到 ↖ 点选可调整 · 右键或 Esc 取消，再按一次退出",
+    zone: "画中枢：点一个角，再点对角，靠近 K 线高低点时吸附 · 画好后回到 ↖ 点选，可调整、标上涨或下跌 · 右键或 Esc 取消，再按一次退出",
+    line: "拖端点改位置，端点吸附到 K 线高低点 · 拖线身整体平移 · Delete 删除 · 右键或 Esc 取消选中",
+    zoneSelected: "拖边或角改范围，拖框内整体平移 · 上方按钮标上涨或下跌 · Delete 删除 · 右键或 Esc 取消选中",
   };
+
+  // 右键和 Esc 一样，一次退一层：拖动中还原，画了一半的作废（仍在画图），没在画就回到 ↖，选中的取消选中
+  function cancelCurrent() {
+    if (state.drag) cancelDrag();
+    else if (state.draft) { state.draft = null; overlay.refresh(); }
+    else if (state.tool !== "view") setTool("view");
+    else if (state.selected) select(null);
+  }
 
   function renderHint() {
     let text = state.tool === "view" ? "" : HINTS[state.tool];
@@ -1056,7 +1134,8 @@
     if (!state.drag && state.snap) { state.snap = null; overlay.refresh(); }
   });
   container.addEventListener("pointerdown", e => {
-    if (e.button !== 0) return;
+    // 按着 Control 点是右键，交给 contextmenu
+    if (e.button !== 0 || e.ctrlKey) return;
     const p = local(e);
     if (state.tool !== "view") { pressed = { ...p, hit: null }; return; }
     const hit = inMain(p) ? hitDrawing(p.x, p.y) : null;
@@ -1071,6 +1150,11 @@
   container.addEventListener("mousedown", e => {
     if (blockChartPress) { e.stopPropagation(); e.preventDefault(); }
   }, true);
+  // 图表上右键取消当前的画图操作，不弹网页的右键菜单
+  container.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    cancelCurrent();
+  });
   window.addEventListener("pointermove", e => { if (state.drag) moveDrag(local(e)); });
   window.addEventListener("pointerup", e => {
     blockChartPress = false;

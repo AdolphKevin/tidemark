@@ -220,11 +220,14 @@ fn build_level(
             })
         })
         .collect();
+    // `no` 是这个级别里按输出顺序的序号（从 1 起），页面标成 B、L、Z 编号，用户纠正结构时按编号说。
     let pens: Vec<_> = analysis
         .bis
         .iter()
-        .map(|pen| {
+        .enumerate()
+        .map(|(index, pen)| {
             json!({
+                "no": index + 1,
                 "from": point(pen.fx_a.dt, pen.fx_a.fx), "to": point(pen.fx_b.dt, pen.fx_b.fx),
                 "direction": if pen.direction == Direction::Up { "up" } else { "down" }
             })
@@ -235,8 +238,10 @@ fn build_level(
         .finished
         .iter()
         .chain(analysis.segments.running.iter())
-        .map(|segment| {
+        .enumerate()
+        .map(|(index, segment)| {
             json!({
+                "no": index + 1,
                 "from": point(segment.start.time, segment.start.value),
                 "to": point(segment.end.time, segment.end.value), "completed": segment.completed,
                 "direction": if segment.direction_text() == "向上" { "up" } else { "down" }
@@ -257,10 +262,11 @@ fn build_level(
         .iter()
         .map(|zone| (zone, false))
         .chain(analysis.forming_zones.iter().map(|zone| (zone, true)))
-        .map(|(zone, forming)| {
+        .enumerate()
+        .map(|(index, (zone, forming))| {
             let walk_end = completed_walk_ends.get(&zone.id()).copied();
             json!({
-                "id": zone.id(), "level": zone.level(), "level_up": zone.level_up.map(time),
+                "id": zone.id(), "no": index + 1, "level": zone.level(), "level_up": zone.level_up.map(time),
                 "maintain": zone.maintenance.as_ref().map(|item| json!({
                     "from": time(walk_end.unwrap_or(item.from)), "to": item.to.map(time), "end": time(item.end),
                     "reason": item.reason,
@@ -475,5 +481,49 @@ mod tests {
             "dividends": [{"day": "2026-12-08", "cash": 1.0, "shares": 0.0}]
         });
         assert_eq!(times(&live(frozen, tail, earlier).unwrap()).len(), 2);
+    }
+
+    /// 来回震荡、重心先抬后落的日线：够画出笔、线段和中枢。
+    fn swinging_days() -> Vec<Value> {
+        let start = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let mut rows = Vec::new();
+        let mut price = 10.0_f64;
+        for leg in 0..36 {
+            let base = if leg < 18 { leg as f64 * 0.25 } else { (36 - leg) as f64 * 0.25 };
+            let target = if leg % 2 == 0 { 12.0 + base } else { 10.0 + base };
+            for _ in 0..6 {
+                let next = price + (target - price) / 3.0;
+                let (open, close) = (price, next);
+                rows.push(json!([
+                    (start + chrono::Days::new(rows.len() as u64)).format("%Y-%m-%d").to_string(),
+                    open, open.max(close) + 0.05, open.min(close) - 0.05, close, 1000.0
+                ]));
+                price = next;
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn numbers_pens_segments_and_zones_in_output_order_from_one() {
+        let view = build_view(
+            serde_json::from_value(json!({
+                "symbol": "sz000001", "name": "测试", "precision": 2,
+                "computed_at": "2026-12-09 16:00", "market_time": "2026-12-09 16:00",
+                "levels": {"1d": {"bars": swinging_days()}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let level = &view["levels"]["1d"];
+        assert!(level["error"].is_null(), "{}", level["error"]);
+        for key in ["pens", "segments", "zones"] {
+            let items = level[key].as_array().unwrap();
+            assert!(!items.is_empty(), "{key} 为空");
+            let numbers: Vec<_> = items.iter().map(|item| item["no"].as_u64().unwrap()).collect();
+            assert_eq!(numbers, (1..=items.len() as u64).collect::<Vec<_>>(), "{key}");
+        }
+        // 走势和买卖点仍按中枢的 id（起点时间）引用，序号不替代它。
+        assert!(level["zones"][0]["id"].is_i64());
     }
 }

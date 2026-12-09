@@ -3,8 +3,8 @@ title: "结构窗口用原生窗口内嵌网页图表，只在用户触发时计
 scope: ["self:chart/**", "self:app/StatusController.swift", "self:watchlist/WatchlistWindow.swift"]
 source: ["self:README.md"]
 status: "accepted"
-tags: ["结构窗口", "WKWebView", "Lightweight Charts", "画图导出", "重算"]
-symbols: ["StructureWindowController", "StructureCenter", "TidemarkChart"]
+tags: ["结构窗口", "WKWebView", "Lightweight Charts", "画图导出", "重算", "中枢着色", "结构编号", "右键取消"]
+symbols: ["StructureWindowController", "StructureCenter", "TidemarkChart", "cancelCurrent", "setNumbersVisible"]
 ---
 # 结构窗口用原生窗口内嵌网页图表，只在用户触发时计算
 
@@ -18,6 +18,9 @@ symbols: ["StructureWindowController", "StructureCenter", "TidemarkChart"]
 - 画图交互（用户 2026-12-08 提出）：单根 K 线的开高低收、涨跌幅、振幅、量显示在光标旁边，左上角只留均线；画图时虚线标出吸附位置；在「↖」下点选画好的图可拖动调整，中枢画完后单独标上涨（红）或下跌（绿），不在画之前选方向。导出的中枢多一个 `direction`（`up`、`down` 或 `null`），仍是 v1。
 - 撤销记录存在同一份 localStorage 里，按操作记 `add`、`edit`（带改前的图）、`delete`（带删掉的图和位置）；旧版只记新增种类的字符串，照旧按新增撤销。
 - 拖动选中的图时，页面在捕获阶段拦下 `mousedown`，图表库就不会同时拖动图表；没选中的图点一下才选中，按住拖仍是拖动图表，免得误改。
+- 右键取消（用户 2026-12-09：“手动画图后点击鼠标右键就能快速的取消当前的画图操作”）：右键和 Esc 一样一次退一层：拖动中还原，画了一半的作废但仍在画图，没在画就回到「↖」，选中的取消选中。页面拦下图表上的 `contextmenu`，不弹网页菜单；按着 Control 点也是右键，不当画图的点击。原来 Esc 在画了一半时直接退出画图，改成和右键一致。
+- 中枢着色（用户 2026-12-09：上涨中枢和下跌中枢没有颜色区分，看着不舒服）：系统中枢按 `direction`（进入方向）画红、绿，和走势色带、手画中枢的标记同一套颜色，框线比 K 线亮一档、底色很淡；候选用 3-3 短虚线，和手画中枢的 5-4 虚线分开；维持段、「高一级」「维持中」跟着中枢的颜色。原来统一画蓝色。
+- 结构编号（用户 2026-12-09：结构错了只能用日期和时间说是哪一笔，麻烦）：Rust 给 `pens`、`segments`、`zones` 加 `no`（这个级别按输出顺序从 1 起，中枢先已成立后候选），命令行原样输出；页面按 N 显示，前缀 B、L、Z 与手画的 MB、ML、MZ 对应，默认不显示（硬约束 6）。笔、线段的编号压在线上，碰上别的标签沿线挪，放不下就不标。中枢的 `id` 仍是首组三笔起点的时间戳，走势和买卖点按它引用。编号随重算重排，用户按编号反馈时用同一次计算的 `tidemark-cli structure <代码> --cached --full` 对应。
 - 计算只在加入自选、结构窗口的「重算」、菜单的「重算全部自选的结构」、自选管理窗口多选重算时发生。`StructureCenter` 同一只票同时只算一次，批量最多两只并行；结果经通知更新已打开的窗口。盘中不自动算结构，也不标“已过期”。
 - 最新 K 线（用户 2026-12-09：“盘中不实时重算缠论结构，但还是要及时的展示最新的 K 线走势”，5 秒刷新，未收盘的一根不另外区分样式）：窗口开着、没被遮住时，交易时段（含收盘后 90 秒）每 5 秒取正在看的级别和日线，休市时每个级别只取一次。分钟取腾讯分钟线，日线取腾讯日 K 线（盘中带当天这一根，还能补上上次计算之后的整天，行情快照补不了），不写缓存。Rust `tidemark_structure_live` 把比上次结构更新的 K 线接上、重算均线和 MACD；取回的 K 线和上次结构之间断档，或上次之后有除权（前复权倍率会变），报错让用户重算，不硬接。页面 `TidemarkChart.updateLevel` 只换 K 线和指标，结构、画图、选中和看的位置不动，看着最右边时跟着往右走。
 
