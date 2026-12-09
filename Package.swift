@@ -13,6 +13,7 @@ let coreSources = [
 let appSources = [
     "alerts/Notifier.swift",
     "app/AppDelegate.swift",
+    "app/DockPresence.swift",
     "app/GlobalHotKey.swift",
     "app/Palette.swift",
     "app/Settings.swift",

@@ -562,7 +562,7 @@ final class WatchlistWindowController: NSWindowController {
         model.resetSearch()
         model.reload()
         if window?.isVisible != true { window?.center() }
-        NSApp.activate(ignoringOtherApps: true)
+        DockPresence.show()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
     }

@@ -72,7 +72,7 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
             window?.setFrameAutosaveName("TidemarkStructureWindow")
             if window?.frameAutosaveName.isEmpty != false { window?.center() }
         }
-        NSApp.activate(ignoringOtherApps: true)
+        DockPresence.show()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(webView)
