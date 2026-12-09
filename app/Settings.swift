@@ -9,7 +9,7 @@ final class Settings {
     /// 改名前（看盘，local.kanpan）存设置的偏好设置域。
     private static let legacyDomain = "local.kanpan"
     private static let keys = ["watchlist", "nameStyle", "colorStyle", "rapidEnabled", "rapidMinutes",
-                               "rapidPercent", "alertSound", "hotKey", "refreshSeconds", "hideQuotes", "appIcon"]
+                               "rapidPercent", "alertSound", "hotKey", "menuHotKey", "refreshSeconds", "hideQuotes", "appIcon"]
 
     init() {
         migrateLegacyDefaults()
@@ -88,6 +88,12 @@ final class Settings {
         set { defaults.set(newValue.rawValue, forKey: "hotKey") }
     }
 
+    /// 展开、收起下拉菜单的全局快捷键，默认 ⌃⌥H。
+    var menuHotKey: MenuHotKeyChoice {
+        get { defaults.string(forKey: "menuHotKey").flatMap(MenuHotKeyChoice.init(rawValue:)) ?? .controlOptionH }
+        set { defaults.set(newValue.rawValue, forKey: "menuHotKey") }
+    }
+
     static let refreshChoices = [3, 5, 10, 30]
 
     /// 交易时段内的刷新间隔（秒），默认 3 秒。时段外不刷新。
@@ -113,6 +119,6 @@ final class Settings {
     /// 设置窗口里显示的那几项的当前值。
     var preferences: Preferences {
         Preferences(nameStyle: nameStyle, colorStyle: colorStyle, refreshSeconds: refreshSeconds,
-                    hideQuotes: hideQuotes, hotKey: hotKey, appIcon: appIcon)
+                    hideQuotes: hideQuotes, hotKey: hotKey, menuHotKey: menuHotKey, appIcon: appIcon)
     }
 }

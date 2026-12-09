@@ -28,6 +28,10 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var settingsWindow: SettingsWindowController?
     private var hotKey: GlobalHotKey?
     private var hotKeyProblem: String?
+    private var menuHotKey: GlobalHotKey?
+    private var menuHotKeyProblem: String?
+    /// 下拉菜单开着没有；展开菜单的快捷键按下时据此决定展开还是收起。
+    private var menuIsOpen = false
     private let notifier = Notifier()
     private let structures = StructureCenter()
     private var structureWindows: [String: StructureWindowController] = [:]
@@ -61,6 +65,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         notifier.setUp()
         DockPresence.icon = settings.appIcon
         registerHotKey()
+        registerMenuHotKey()
         renderBar()
         rebuildMenu()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -86,6 +91,33 @@ final class StatusController: NSObject, NSMenuDelegate {
             NSLog("潮痕：全局快捷键 %@ 注册失败", choice.title)
         } else {
             NSLog("潮痕：全局快捷键 %@ 已注册", choice.title)
+        }
+    }
+
+    /// 注册展开、收起下拉菜单的全局快捷键；先注销旧的，再按设置注册新的。
+    private func registerMenuHotKey() {
+        menuHotKey = nil
+        menuHotKeyProblem = nil
+        let choice = settings.menuHotKey
+        guard let keyCode = choice.keyCode else { return }
+        menuHotKey = GlobalHotKey(keyCode: keyCode, modifiers: MenuHotKeyChoice.carbonModifiers) { [weak self] in
+            self?.toggleMenu()
+        }
+        if menuHotKey == nil {
+            menuHotKeyProblem = "\(choice.title) 已被其他程序占用，请换一个"
+            NSLog("潮痕：展开菜单快捷键 %@ 注册失败", choice.title)
+        } else {
+            NSLog("潮痕：展开菜单快捷键 %@ 已注册", choice.title)
+        }
+    }
+
+    /// 菜单没开就展开，开着就收起。展开放到下一轮主循环：菜单打开后会一直占着主循环到关上，
+    /// 不在快捷键的事件处理里等它。
+    private func toggleMenu() {
+        if menuIsOpen {
+            menu.cancelTracking()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.statusItem.button?.performClick(nil) }
         }
     }
 
@@ -241,6 +273,14 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     // MARK: - 下拉菜单
 
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu === self.menu { menuIsOpen = true }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if menu === self.menu { menuIsOpen = false }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         notifier.refreshStatus()
         rebuildMenu()
@@ -301,13 +341,17 @@ final class StatusController: NSObject, NSMenuDelegate {
             menu.addItem(recompute)
         }
         // 异常状态留在菜单里，点了去能处理的地方。
-        if notifier.isDenied || hotKeyProblem != nil {
+        if notifier.isDenied || hotKeyProblem != nil || menuHotKeyProblem != nil {
             menu.addItem(.separator())
             if notifier.isDenied {
                 menu.addItem(item("通知权限已关闭，提醒弹不出来，点这里去系统设置开启", #selector(openNotificationSettings)))
             }
             if hotKeyProblem != nil {
                 menu.addItem(item("隐藏快捷键 \(settings.hotKey.title) 已被其他程序占用，点这里去设置里换一个",
+                                  #selector(showSettingsWindow)))
+            }
+            if menuHotKeyProblem != nil {
+                menu.addItem(item("展开菜单快捷键 \(settings.menuHotKey.title) 已被其他程序占用，点这里去设置里换一个",
                                   #selector(showSettingsWindow)))
             }
         }
@@ -506,7 +550,8 @@ final class StatusController: NSObject, NSMenuDelegate {
             let access = PreferencesAccess(
                 load: { [settings] in settings.preferences },
                 save: { [weak self] prefs in self?.savePreferences(prefs) },
-                hotKeyProblem: { [weak self] in self?.hotKeyProblem })
+                hotKeyProblem: { [weak self] in self?.hotKeyProblem },
+                menuHotKeyProblem: { [weak self] in self?.menuHotKeyProblem })
             settingsWindow = SettingsWindowController(model: SettingsModel(access: access))
         }
         settingsWindow?.present()
@@ -520,8 +565,10 @@ final class StatusController: NSObject, NSMenuDelegate {
         settings.refreshSeconds = new.refreshSeconds
         settings.hideQuotes = new.hideQuotes
         settings.hotKey = new.hotKey
+        settings.menuHotKey = new.menuHotKey
         settings.appIcon = new.appIcon
         if new.hotKey != old.hotKey { registerHotKey() }
+        if new.menuHotKey != old.menuHotKey { registerMenuHotKey() }
         if new.appIcon != old.appIcon { DockPresence.icon = new.appIcon }
         renderBar()
         // 自选管理窗口里现价的颜色跟着配色走。

@@ -10,6 +10,7 @@ struct Preferences: Equatable {
     var refreshSeconds: Int
     var hideQuotes: Bool
     var hotKey: HotKeyChoice
+    var menuHotKey: MenuHotKeyChoice
     var appIcon: AppIconStyle
 }
 
@@ -19,6 +20,8 @@ struct PreferencesAccess {
     let save: (Preferences) -> Void
     /// 全局快捷键没注册上时的说明，注册上了或已关闭为 nil。
     let hotKeyProblem: () -> String?
+    /// 展开菜单的快捷键没注册上时的说明。
+    let menuHotKeyProblem: () -> String?
 }
 
 /// 开机自动启动，用系统的登录项。
@@ -56,6 +59,7 @@ enum LoginItem {
 final class SettingsModel: ObservableObject {
     @Published private(set) var prefs: Preferences
     @Published private(set) var hotKeyProblem: String?
+    @Published private(set) var menuHotKeyProblem: String?
     @Published private(set) var loginItem = LoginItem.state
     @Published private(set) var loginItemProblem: String?
 
@@ -65,12 +69,14 @@ final class SettingsModel: ObservableObject {
         self.access = access
         prefs = access.load()
         hotKeyProblem = access.hotKeyProblem()
+        menuHotKeyProblem = access.menuHotKeyProblem()
     }
 
     /// 设置在窗口外变了（按全局快捷键隐藏或显示行情、在系统设置里改了登录项）后，重新读一遍。
     func reload() {
         prefs = access.load()
         hotKeyProblem = access.hotKeyProblem()
+        menuHotKeyProblem = access.menuHotKeyProblem()
         loginItem = LoginItem.state
     }
 
@@ -81,6 +87,7 @@ final class SettingsModel: ObservableObject {
         prefs = next
         access.save(next)
         hotKeyProblem = access.hotKeyProblem()
+        menuHotKeyProblem = access.menuHotKeyProblem()
     }
 
     func setLaunchAtLogin(_ on: Bool) {
@@ -144,6 +151,22 @@ struct SettingsView: View {
                     Text("在任何程序里按下都能隐藏或重新显示")
                 }
                 if let problem = model.hotKeyProblem {
+                    Text(problem)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Section("下拉菜单") {
+                Picker(selection: binding(\.menuHotKey)) {
+                    ForEach(MenuHotKeyChoice.allCases, id: \.self) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                } label: {
+                    Text("展开菜单快捷键（全局）")
+                    Text("在任何程序里按下都能展开下拉菜单，菜单开着时再按一次收起")
+                }
+                if let problem = model.menuHotKeyProblem {
                     Text(problem)
                         .font(.callout)
                         .foregroundStyle(.red)

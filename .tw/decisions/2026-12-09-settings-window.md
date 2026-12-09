@@ -3,8 +3,8 @@ title: "名称、颜色、刷新、隐藏、开机启动收进设置窗口，下
 scope: ["self:app/SettingsWindow.swift", "self:app/StatusController.swift", "self:app/AppDelegate.swift", "self:app/MenuBarIcon.swift"]
 source: ["self:app/SettingsWindow.swift"]
 status: "accepted"
-tags: ["设置窗口", "Settings", "下拉菜单", "名称显示", "颜色", "刷新间隔", "隐藏菜单栏行情", "隐藏快捷键", "开机自动启动", "程序坞图标", "App 图标", "菜单栏图标"]
-symbols: ["AppIconStyle", "DockPresence", "SettingsModel", "SettingsView", "SettingsWindowController", "Preferences", "LoginItem", "MenuBarIcon"]
+tags: ["设置窗口", "Settings", "下拉菜单", "名称显示", "颜色", "刷新间隔", "隐藏菜单栏行情", "隐藏快捷键", "展开菜单快捷键", "开机自动启动", "程序坞图标", "App 图标", "菜单栏图标"]
+symbols: ["AppIconStyle", "DockPresence", "SettingsModel", "SettingsView", "SettingsWindowController", "Preferences", "LoginItem", "MenuBarIcon", "MenuHotKeyChoice", "GlobalHotKey"]
 related: ["decisions/2026-12-09-windows-in-command-tab.md", "rules/refresh-trading-hours.md"]
 ---
 # 名称、颜色、刷新、隐藏、开机启动收进设置窗口，下拉菜单只留入口
@@ -17,6 +17,7 @@ related: ["decisions/2026-12-09-windows-in-command-tab.md", "rules/refresh-tradi
 - 异常状态仍留在下拉菜单里：全局快捷键被别的程序占用时，菜单里有一项写明并通向设置窗口，设置窗口的快捷键下面也写明；通知权限被关的那一项不变。
 - 开机自动启动等系统批准时，开关显示为开，下面写明并给出去系统设置的按钮；从系统设置切回来时重新读登录项状态。
 - 程序坞图标（用户 2026-12-09：“核心诉求是低调，这些 K 线走势太显眼了……在设置里提供让用户自己选择”）：低调（默认）是石墨灰底的灰色浪纹 `AppIcon.icns`，也是应用包的图标；醒目是红绿 K 线 `AppIconVivid.icns`。选醒目时运行中经 `NSApp.applicationIconImage` 换上，只影响程序坞和 ⌘Tab；访达、通知仍用包里的低调图标，因为改包里的图标文件会破坏签名。
+- 展开菜单快捷键（用户 2026-12-09：“再搞一个全局显示状态栏的快捷键，默认采用 ctrl+option+h 进行状态栏的展开/隐藏”）：设置窗口「下拉菜单」一节，⌃⌥H（默认）、⌃⌥J、⌃⌥K 或关闭，用 ⌃⌥ 组合和隐藏行情的 ⌃⌥⌘ 分开。菜单没开就展开（下一轮主循环里 `performClick`），开着就 `cancelTracking` 收起；被占用时和隐藏快捷键一样在设置窗口和下拉菜单里写明。`GlobalHotKey` 每个对象一个编号、处理器只认自己的编号：两个快捷键同时注册时，每个处理器都会收到所有快捷键的事件。
 - 菜单栏图标（隐藏行情或没有勾选上菜单栏的票时显示；用户 2026-12-09 从两个方案里选了三道浪线）：`MenuBarIcon` 用代码画成模板图，取低调 App 图标的浪纹，最上一道粗而实是潮痕，下面两道渐淡；不用系统的行情折线图标，免得隐藏时一眼看出是行情软件。
 - 说明写成每一项下面的小字，不加悬停提示（项目规则 6）。
 
