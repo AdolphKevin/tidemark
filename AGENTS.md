@@ -25,7 +25,7 @@ cargo test --workspace     # Rust 测试
 - `Package.swift` 按文件列出各目标的源文件：新增 Swift 文件要加进对应列表，非 Swift 文件加进排除列表，否则构建报错或文件被编进错误的目标。
 - 直接 `swift build` 前先 `cargo build --locked --release -p tidemark-structure --target-dir target`；`build.sh`、`test.sh` 已包含这一步。
 - `./build.sh install` 会退出并替换用户正在用的 Tidemark，同时装 `~/.local/bin/tidemark-cli`：先问用户。
-- 试 CLI 时用 `TIDEMARK_DATA_DIRECTORY=<临时目录>`，不碰用户的缓存 `~/Library/Application Support/Tidemark/StructureData/`。
+- 试 CLI 时用 `TIDEMARK_DATA_DIRECTORY=<临时目录>`，不碰用户的缓存 `~/Library/Application Support/Tidemark/StructureData/`；试 `tidemark-cli alert` 时用 `TIDEMARK_DEFAULTS_DOMAIN=<临时域>`，不碰用户的自选和提醒。
 - 结构页在浏览器里预览：`chart/web/sample/payload.js`（不入库、不打包）写成 `window.TIDEMARK_SAMPLE = <tidemark-cli structure <代码> --full 输出数组的第一项>;`，再打开 `chart/web/index.html`。
 
 ## 复盘

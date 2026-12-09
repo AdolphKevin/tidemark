@@ -8,19 +8,37 @@ public struct Security: Codable, Hashable, Sendable {
     public var showInMenuBar: Bool
     /// 到价提醒：现价涨到（不低于）这个价时提醒一次，然后自动清除。
     public var alertRise: Double?
-    /// 到价提醒：现价跌到（不高于）这个价时提醒一次，然后自动清除。
+    /// 到价提醒：现价跌到（不高于）这个价时提醒一次，然后自动清除。和 alertFloor 一起设时是买入区间的上沿。
     public var alertFall: Double?
+    /// 到价提醒：买入区间的下沿，也是失效价。现价跌破（低于）这个价时提醒一次，然后自动清除。
+    public var alertFloor: Double?
+    /// 随这只票的到价提醒一起显示的备注，写买入计划。到价提醒全部触发或清除后跟着清除。
+    public var alertNote: String?
 
     public init(symbol: String, name: String, showInMenuBar: Bool = true,
-                alertRise: Double? = nil, alertFall: Double? = nil) {
+                alertRise: Double? = nil, alertFall: Double? = nil,
+                alertFloor: Double? = nil, alertNote: String? = nil) {
         self.symbol = symbol
         self.name = name
         self.showInMenuBar = showInMenuBar
         self.alertRise = alertRise
         self.alertFall = alertFall
+        self.alertFloor = alertFloor
+        self.alertNote = alertNote
     }
 
-    public var hasPriceAlert: Bool { alertRise != nil || alertFall != nil }
+    public var hasPriceAlert: Bool { alertRise != nil || alertFall != nil || alertFloor != nil }
+}
+
+/// 潮痕和 tidemark-cli 共用的自选存放位置：偏好设置域里的 watchlist 一项。
+/// tidemark-cli 改了自选之后发一条分布式通知，正在运行的潮痕收到后重新读一遍。
+public enum WatchlistSync {
+    public static let domain = "local.tidemark"
+    public static let key = "watchlist"
+
+    public static func changedNotification(domain: String) -> Notification.Name {
+        Notification.Name(domain + ".watchlistChanged")
+    }
 }
 
 /// 下拉菜单里自选分成的两组，按代码判断：沪深京指数和通达信自编指数归「指数」，其余（个股、ETF、LOF）归「自选」。
@@ -131,6 +149,19 @@ extension Array where Element == Security {
     public func adding(_ result: SearchResult) -> [Security] {
         guard !contains(where: { $0.symbol == result.symbol }) else { return self }
         return self + [Security(symbol: result.symbol, name: result.name, showInMenuBar: false)]
+    }
+
+    /// 整条替换一只票的到价提醒。备注去掉首尾空白，空的当没有；没有任何价格时备注也不留。
+    /// 不在列表里的代码原样返回。
+    public func settingPriceAlert(_ symbol: String, rise: Double?, fall: Double?,
+                                  floor: Double?, note: String?) -> [Security] {
+        guard let index = firstIndex(where: { $0.symbol == symbol }) else { return self }
+        var list = self
+        list[index].alertRise = rise
+        list[index].alertFall = fall
+        list[index].alertFloor = floor
+        list[index].alertNote = list[index].hasPriceAlert ? PriceAlertCheck.normalizedNote(note) : nil
+        return list
     }
 
     /// 移到最前，也就是菜单栏的最左边。

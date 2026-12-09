@@ -74,7 +74,16 @@ final class StatusController: NSObject, NSMenuDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(structureBatchChanged),
             name: .structureBatchChanged, object: structures)
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(watchlistChangedElsewhere),
+            name: WatchlistSync.changedNotification(domain: Bundle.main.bundleIdentifier ?? WatchlistSync.domain),
+            object: nil)
         refresh()
+    }
+
+    /// tidemark-cli 改了自选（比如写入到价提醒）之后，菜单和打开着的自选管理窗口重新读一遍。
+    @objc private func watchlistChangedElsewhere() {
+        watchlistChanged(refetch: false)
     }
 
     /// 注册隐藏行情的全局快捷键；先注销旧的，再按设置注册新的。

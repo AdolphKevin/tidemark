@@ -28,6 +28,9 @@ struct TidemarkCLI {
             emit(try JSONEncoder().encode(watchlist()))
             return 0
         }
+        if arguments.first == "alert" {
+            return try await alert(Array(arguments.dropFirst()))
+        }
         guard arguments.first == "structure" else { throw usage() }
 
         var symbols: [String] = []
@@ -101,13 +104,108 @@ struct TidemarkCLI {
         return successes == instruments.count && !partial ? 0 : 2
     }
 
+    /// 潮痕存自选的偏好设置域。试命令时用 TIDEMARK_DEFAULTS_DOMAIN 换一个域，不碰真实的自选和提醒。
+    private static var defaultsDomain: String {
+        let value = ProcessInfo.processInfo.environment["TIDEMARK_DEFAULTS_DOMAIN"] ?? ""
+        return value.isEmpty ? WatchlistSync.domain : value
+    }
+
     private static func watchlist() throws -> [WatchItem] {
-        guard let data = UserDefaults.standard.persistentDomain(forName: "local.tidemark")?["watchlist"] as? Data else { return [] }
+        try decodeWatchlist([WatchItem].self)
+    }
+
+    private static func decodeWatchlist<T: Decodable>(_ type: [T].Type) throws -> [T] {
+        guard let data = UserDefaults.standard.persistentDomain(forName: defaultsDomain)?[WatchlistSync.key] as? Data
+        else { return [] }
         do {
-            return try JSONDecoder().decode([WatchItem].self, from: data)
+            return try JSONDecoder().decode(type, from: data)
         } catch {
             throw CommandError("无法读取 Tidemark 自选列表")
         }
+    }
+
+    /// 只写自选这一项，然后通知正在运行的潮痕重新读一遍。
+    private static func saveWatchlist(_ list: [Security]) throws {
+        let domain = defaultsDomain as CFString
+        CFPreferencesSetAppValue(WatchlistSync.key as CFString, try JSONEncoder().encode(list) as CFData, domain)
+        guard CFPreferencesAppSynchronize(domain) else { throw CommandError("写入 Tidemark 自选列表失败") }
+        DistributedNotificationCenter.default().postNotificationName(
+            WatchlistSync.changedNotification(domain: defaultsDomain), object: nil, userInfo: nil, deliverImmediately: true)
+    }
+
+    // MARK: 到价提醒
+
+    /// 不带代码时列出设了到价提醒的自选；带代码时整条替换这只票的到价提醒，--clear 清除。
+    private static func alert(_ arguments: [String]) async throws -> Int32 {
+        var list = try decodeWatchlist([Security].self)
+        guard let symbol = arguments.first?.lowercased() else {
+            emit(try JSONSerialization.data(withJSONObject: list.filter(\.hasPriceAlert).map(alertObject),
+                                            options: [.sortedKeys]))
+            return 0
+        }
+        guard !symbol.hasPrefix("-") else { throw usage() }
+
+        var values: [String: String] = [:]
+        var clear = false
+        var rest = arguments.dropFirst()[...]
+        while let option = rest.popFirst() {
+            switch option {
+            case "--clear": clear = true
+            case "--rise", "--fall", "--floor", "--note":
+                guard values[option] == nil, let value = rest.popFirst() else { throw usage() }
+                values[option] = value
+            default: throw usage()
+            }
+        }
+        guard clear ? values.isEmpty : !values.isEmpty else { throw usage() }
+        guard list.contains(where: { $0.symbol == symbol }) else { throw CommandError("代码 \(symbol) 不在自选里") }
+
+        func price(_ option: String) throws -> Double? {
+            guard let text = values[option] else { return nil }
+            guard let value = TickerFormat.parsePrice(text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw CommandError("\(option) 请填大于 0 的数字")
+            }
+            return value
+        }
+        let rise = try price("--rise"), fall = try price("--fall"), floor = try price("--floor")
+        let note = values["--note"]
+        if !clear {
+            let current = await currentPrice(symbol)
+            if current == nil {
+                FileHandle.standardError.write(Data("没取到 \(symbol) 的现价，只检查了几个价之间的高低\n".utf8))
+            }
+            if let problem = PriceAlertCheck.problem(rise: rise, fall: fall, floor: floor, note: note, current: current) {
+                throw CommandError(problem)
+            }
+        }
+        list = list.settingPriceAlert(symbol, rise: rise, fall: fall, floor: floor, note: note)
+        try saveWatchlist(list)
+        guard let item = list.first(where: { $0.symbol == symbol }) else { return 1 }
+        emit(try JSONSerialization.data(withJSONObject: alertObject(item), options: [.sortedKeys]))
+        return 0
+    }
+
+    private static func alertObject(_ item: Security) -> [String: Any] {
+        // 价格按界面上的写法转成十进制数，输出 17.3 而不是 17.300000000000001。
+        func number(_ value: Double?) -> Any {
+            value.map { NSDecimalNumber(string: TickerFormat.price($0)) } ?? NSNull()
+        }
+        return [
+            "symbol": item.symbol, "name": item.name,
+            "rise": number(item.alertRise), "fall": number(item.alertFall),
+            "floor": number(item.alertFloor), "note": item.alertNote as Any? ?? NSNull(),
+        ]
+    }
+
+    /// 从腾讯取现价，用来检查提醒价是否在现价的正确一侧。通达信自编指数和取不到的返回 nil。
+    private static func currentPrice(_ symbol: String) async -> Double? {
+        guard !symbol.hasPrefix("tdx"), !TdxIndexes.contains(symbol),
+              let url = TencentQuotes.urls(for: [symbol]).first,
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
+              let text = TencentQuotes.decode(data),
+              let quote = TencentQuotes.parse(text)[symbol], quote.hasPrice
+        else { return nil }
+        return Double(quote.price)
     }
 
     private static func summary(_ document: [String: Any], levels: [String: [String: Any]]) -> [String: Any] {
@@ -146,6 +244,9 @@ struct TidemarkCLI {
           tidemark-cli watchlist
           tidemark-cli structure <代码>... [--full] [--cached]
           tidemark-cli structure --watchlist [--full] [--cached]
+          tidemark-cli alert
+          tidemark-cli alert <代码> [--rise 价] [--fall 价] [--floor 价] [--note 备注]
+          tidemark-cli alert <代码> --clear
         """)
     }
 }

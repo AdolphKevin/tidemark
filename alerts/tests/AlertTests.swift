@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import TidemarkCore
 
-// 需求：到价提醒在现价达到目标价时提醒一次，然后自动关闭；
+// 需求：到价提醒在现价达到目标价时提醒一次，然后自动关闭；设了「跌破」时，「跌到」到「跌破」是买入区间，
+// 跌进区间提醒一次、跌破下沿再提醒一次，一下子跌穿只提醒跌破；备注随到价提醒显示，提醒都清除后跟着清除；
 // 异动提醒在 N 分钟内涨跌超过阈值时提醒，同一只票同一方向 10 分钟内只提醒一次，开盘跳空不误报。
 
 private let start = beijing("2026-12-08 10:00:00")
@@ -63,6 +64,16 @@ private let rule = RapidMoveRule(minutes: 5, percent: 2)
         #expect(PriceAlertCheck.problem(rise: nil, fall: nil, current: 30.06) == nil)
     }
 
+    @Test func rangeValidation() {
+        #expect(PriceAlertCheck.problem(rise: 32, fall: 29.5, floor: 29, note: "计划", current: 30.06) == nil)
+        #expect(PriceAlertCheck.problem(rise: nil, fall: 29, floor: 29, current: 30.06) == "「跌破」的价格要低于「跌到」的价格")
+        #expect(PriceAlertCheck.problem(rise: 29, fall: nil, floor: 29.5, current: nil) == "「涨到」的价格要高于「跌破」的价格")
+        #expect(PriceAlertCheck.problem(rise: nil, fall: nil, floor: 30.1, current: 30.06) == "「跌破」的价格要低于现价 30.06")
+        #expect(PriceAlertCheck.problem(rise: nil, fall: nil, floor: nil, note: "  只写备注  ", current: 30.06)
+                == "备注要和到价提醒一起设，请至少填一个价格")
+        #expect(PriceAlertCheck.problem(rise: nil, fall: nil, floor: nil, note: "   ", current: 30.06) == nil)
+    }
+
     @Test func priceText() {
         #expect(TickerFormat.price(31) == "31.00")
         #expect(TickerFormat.price(4.063) == "4.063")
@@ -71,6 +82,98 @@ private let rule = RapidMoveRule(minutes: 5, percent: 2)
         #expect(TickerFormat.parsePrice("") == nil)
         #expect(TickerFormat.parsePrice("abc") == nil)
         #expect(TickerFormat.parsePrice("-1") == nil)
+    }
+}
+
+// 网宿科技 12-10 的计划：17.00–17.30 是买入区间，跌破 17.00 失效；反弹到 18.26 卖。
+@Suite struct BuyRanges {
+    let plan = "30分三买，区间内买；跌破17.00失效；反弹缩量过不了18.26就卖"
+    var list: [Security] {
+        [Security(symbol: "sz300017", name: "网宿科技", alertRise: 18.26, alertFall: 17.30, alertFloor: 17.00, alertNote: plan)]
+    }
+
+    private func wangsu(_ price: String, at seconds: Double) -> [String: Quote] {
+        ["sz300017": Quote(symbol: "sz300017", name: "网宿科技", price: price, previousClose: "17.60",
+                           change: "0.00", changePercent: -1.7, time: start.addingTimeInterval(seconds))]
+    }
+
+    @Test func entersRangeThenBreaksFloor() {
+        var monitor = AlertMonitor()
+        let above = monitor.process(wangsu("17.31", at: 0), watchlist: list, rapid: nil)
+        #expect(above.events.isEmpty)
+
+        let entered = monitor.process(wangsu("17.30", at: 3), watchlist: list, rapid: nil)
+        #expect(entered.events.map(\.kind) == [.enteredRange(upper: 17.30, floor: 17.00)])
+        #expect(entered.events.first?.note == plan)
+        #expect(entered.watchlist[0].alertFall == nil)
+        #expect(entered.watchlist[0].alertFloor == 17.00)
+        #expect(entered.watchlist[0].alertNote == plan)
+
+        let inside = monitor.process(wangsu("17.00", at: 6), watchlist: entered.watchlist, rapid: nil)
+        #expect(inside.events.isEmpty)
+
+        let broke = monitor.process(wangsu("16.99", at: 9), watchlist: inside.watchlist, rapid: nil)
+        #expect(broke.events.map(\.kind) == [.brokeFloor(floor: 17.00)])
+        #expect(broke.events.first?.note == plan)
+        #expect(broke.watchlist[0].alertFloor == nil)
+        #expect(broke.watchlist[0].alertRise == 18.26)
+        #expect(broke.watchlist[0].alertNote == plan)  // 还有「涨到」，备注留着
+
+        let sold = monitor.process(wangsu("18.30", at: 12), watchlist: broke.watchlist, rapid: nil)
+        #expect(sold.events.map(\.kind) == [.reachedRise(target: 18.26)])
+        #expect(sold.events.first?.note == plan)
+        #expect(!sold.watchlist[0].hasPriceAlert)
+        #expect(sold.watchlist[0].alertNote == nil)
+    }
+
+    @Test func gapBelowRangeOnlyBreaks() {
+        var monitor = AlertMonitor()
+        let result = monitor.process(wangsu("16.80", at: 0), watchlist: list, rapid: nil)
+        #expect(result.events.map(\.kind) == [.brokeFloor(floor: 17.00)])
+        #expect(result.watchlist[0].alertFall == nil)
+        #expect(result.watchlist[0].alertFloor == nil)
+        #expect(result.watchlist[0].alertRise == 18.26)
+    }
+
+    @Test func noteClearedWithLastAlert() {
+        var monitor = AlertMonitor()
+        let rangeOnly = [Security(symbol: "sz300017", name: "网宿科技", alertFall: 17.30, alertFloor: 17.00, alertNote: plan)]
+        let result = monitor.process(wangsu("16.80", at: 0), watchlist: rangeOnly, rapid: nil)
+        #expect(!result.watchlist[0].hasPriceAlert)
+        #expect(result.watchlist[0].alertNote == nil)
+    }
+
+    @Test func messages() {
+        let quote = wangsu("17.25", at: 0)["sz300017"]!
+        let entered = AlertEvent(symbol: "sz300017", name: "网宿科技", kind: .enteredRange(upper: 17.30, floor: 17.00),
+                                 quote: quote, note: plan)
+        #expect(entered.title == "网宿科技 到买入区间 17.00–17.30")
+        #expect(entered.body == "现价 17.25，今日 -1.70%\n" + plan)
+
+        let broke = AlertEvent(symbol: "sz300017", name: "网宿科技", kind: .brokeFloor(floor: 17.00), quote: quote)
+        #expect(broke.title == "网宿科技 跌破 17.00，计划失效")
+        #expect(broke.body == "现价 17.25，今日 -1.70%。这条到价提醒已自动关闭。")
+    }
+
+    @Test func settingReplacesWholeAlert() {
+        let others = [Security(symbol: "sz399001", name: "深证成指")]
+        let set = (list + others).settingPriceAlert("sz300017", rise: nil, fall: 17.40, floor: 17.10, note: "  新计划\n第二行  ")
+        #expect(set[0] == Security(symbol: "sz300017", name: "网宿科技", alertFall: 17.40, alertFloor: 17.10, alertNote: "新计划\n第二行"))
+        #expect(set[1] == others[0])
+
+        let blankNote = list.settingPriceAlert("sz300017", rise: nil, fall: 17.40, floor: nil, note: "   ")
+        #expect(blankNote[0].alertNote == nil)
+
+        let cleared = list.settingPriceAlert("sz300017", rise: nil, fall: nil, floor: nil, note: plan)
+        #expect(!cleared[0].hasPriceAlert)
+        #expect(cleared[0].alertNote == nil)
+
+        #expect(list.settingPriceAlert("sh600000", rise: 1, fall: nil, floor: nil, note: nil) == list)
+    }
+
+    @Test func roundTrip() throws {
+        let decoded = try JSONDecoder().decode([Security].self, from: JSONEncoder().encode(list))
+        #expect(decoded == list)
     }
 }
 

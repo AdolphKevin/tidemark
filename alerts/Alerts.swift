@@ -53,6 +53,10 @@ public struct AlertEvent: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case reachedRise(target: Double)
         case reachedFall(target: Double)
+        /// 跌进买入区间：上沿是「跌到」的价，下沿是「跌破」的价。
+        case enteredRange(upper: Double, floor: Double)
+        /// 跌破买入区间的下沿（失效价）。
+        case brokeFloor(floor: Double)
         /// change 是窗口内的涨跌幅（百分数）。
         case rapidRise(change: Double, minutes: Int)
         case rapidFall(change: Double, minutes: Int)
@@ -62,20 +66,35 @@ public struct AlertEvent: Equatable, Sendable {
     public let name: String
     public let kind: Kind
     public let quote: Quote
+    /// 到价提醒带上这只票的备注；异动提醒不带。
+    public let note: String?
+
+    public init(symbol: String, name: String, kind: Kind, quote: Quote, note: String? = nil) {
+        self.symbol = symbol
+        self.name = name
+        self.kind = kind
+        self.quote = quote
+        self.note = note
+    }
 
     public var title: String {
         switch kind {
         case .reachedRise(let target): return "\(name) 涨到 \(TickerFormat.price(target))"
         case .reachedFall(let target): return "\(name) 跌到 \(TickerFormat.price(target))"
+        case .enteredRange(let upper, let floor):
+            return "\(name) 到买入区间 \(TickerFormat.price(floor))–\(TickerFormat.price(upper))"
+        case .brokeFloor(let floor): return "\(name) 跌破 \(TickerFormat.price(floor))，计划失效"
         case .rapidRise: return "\(name) 快速上涨"
         case .rapidFall: return "\(name) 快速下跌"
         }
     }
 
+    /// 到价提醒：现价一行，有备注时第二行起是备注，没有备注时注明提醒已关闭。
     public var body: String {
         let today = "现价 \(quote.price)，今日 \(TickerFormat.percent(quote.changePercent))"
         switch kind {
-        case .reachedRise, .reachedFall:
+        case .reachedRise, .reachedFall, .enteredRange, .brokeFloor:
+            if let note { return today + "\n" + note }
             return today + "。这条到价提醒已自动关闭。"
         case .rapidRise(let change, let minutes), .rapidFall(let change, let minutes):
             return "\(minutes) 分钟内 \(TickerFormat.percent(change))，" + today
@@ -84,11 +103,22 @@ public struct AlertEvent: Equatable, Sendable {
 }
 
 public enum PriceAlertCheck {
-    /// 检查用户要设的到价提醒：涨到的价要高于现价，跌到的价要低于现价，两个都设时涨到要高于跌到。
-    /// 没问题返回 nil，否则返回给用户看的说明。不知道现价时只做后一项检查。
-    public static func problem(rise: Double?, fall: Double?, current: Double?) -> String? {
+    /// 检查用户要设的到价提醒：涨到的价要高于现价，跌到、跌破的价要低于现价；
+    /// 几个价之间涨到最高、跌破最低；备注要和至少一个价一起设。
+    /// 没问题返回 nil，否则返回给用户看的说明。不知道现价时不做和现价比的检查。
+    public static func problem(rise: Double?, fall: Double?, floor: Double? = nil,
+                               note: String? = nil, current: Double?) -> String? {
+        if rise == nil, fall == nil, floor == nil, normalizedNote(note) != nil {
+            return "备注要和到价提醒一起设，请至少填一个价格"
+        }
         if let rise, let fall, rise <= fall {
             return "「涨到」的价格要高于「跌到」的价格"
+        }
+        if let fall, let floor, floor >= fall {
+            return "「跌破」的价格要低于「跌到」的价格"
+        }
+        if let rise, let floor, rise <= floor {
+            return "「涨到」的价格要高于「跌破」的价格"
         }
         if let current, current > 0 {
             if let rise, rise <= current {
@@ -97,14 +127,25 @@ public enum PriceAlertCheck {
             if let fall, fall >= current {
                 return "「跌到」的价格要低于现价 \(TickerFormat.price(current))"
             }
+            if let floor, floor >= current {
+                return "「跌破」的价格要低于现价 \(TickerFormat.price(current))"
+            }
         }
         return nil
+    }
+
+    /// 备注去掉首尾空白，空的当没有。
+    public static func normalizedNote(_ note: String?) -> String? {
+        guard let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 }
 
 /// 根据每一轮新报价判断要不要提醒。
 ///
 /// 到价提醒：现价达到目标价就提醒，并把这条提醒从自选里清除（只提醒一次）。
+/// 设了「跌破」时，「跌到」到「跌破」是买入区间：跌进区间提醒一次，跌破下沿再提醒一次；
+/// 一下子跌穿整个区间的只发跌破那一条。到价提醒都清除后，备注跟着清除。
 /// 异动提醒：按行情时间记下每只票最近几分钟的价格，现价比窗口内最低价涨了、或比最高价跌了
 /// 超过阈值就提醒；同一只票同一方向 10 分钟内只提醒一次。
 /// 开盘第一笔、午休后第一笔、睡眠唤醒后第一笔前面没有窗口内的价格，不会因为跳空误报。
@@ -130,13 +171,24 @@ public struct AlertMonitor: Sendable {
             let security = list[index]
             guard let quote = quotes[security.symbol], quote.hasPrice, let price = Double(quote.price) else { continue }
 
+            let note = security.alertNote
+            func alert(_ kind: AlertEvent.Kind) {
+                events.append(AlertEvent(symbol: security.symbol, name: quote.name, kind: kind, quote: quote, note: note))
+            }
             if let target = security.alertRise, price >= target {
-                events.append(AlertEvent(symbol: security.symbol, name: quote.name, kind: .reachedRise(target: target), quote: quote))
+                alert(.reachedRise(target: target))
                 list[index].alertRise = nil
             }
-            if let target = security.alertFall, price <= target {
-                events.append(AlertEvent(symbol: security.symbol, name: quote.name, kind: .reachedFall(target: target), quote: quote))
+            if let floor = security.alertFloor, price < floor {
+                alert(.brokeFloor(floor: floor))
+                list[index].alertFloor = nil
                 list[index].alertFall = nil
+            } else if let target = security.alertFall, price <= target {
+                alert(security.alertFloor.map { .enteredRange(upper: target, floor: $0) } ?? .reachedFall(target: target))
+                list[index].alertFall = nil
+            }
+            if security.hasPriceAlert, !list[index].hasPriceAlert {
+                list[index].alertNote = nil
             }
             if let rapid, let event = rapidMove(quote, price: price, rule: rapid, fallbackTime: now) {
                 events.append(event)

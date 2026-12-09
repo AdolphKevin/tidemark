@@ -33,7 +33,7 @@ related: ["decisions/2026-12-09-decompose-walk-break.md", "decisions/2026-12-08-
 
 ## 输出与界面
 
-- 结构 JSON（`tidemark/structure-view` v1，只加字段）：`zones[]` 加 `id`、`level`、`level_up`、`maintain`、`level_points`；每个级别加 `walks[]`、`points[]`。字段说明在 `README.md` 的“结构命令行”。早于这次的缓存要重算才带新字段，页面对缺字段按空处理。
+- 结构 JSON（`tidemark/structure-view` v1，只加字段）：`zones[]` 加 `id`、`level`、`level_up`、`maintain`、`level_points`；每个级别加 `walks[]`、`points[]`。字段说明在 `README.md` 的“命令行”。早于这次的缓存要重算才带新字段，页面对缺字段按空处理。
 - 中枢是一段已完成走势的最后一个中枢时，`zones[].end` 取走势终点，`maintain.from` 也从走势终点起：分解框画到走势结束，维持段从那里接上。
 - 图表页：高一级的中枢画粗框标“高一级”；维持中的旧中枢把上下沿用虚线往右延长，还在维持的延到最新一根 K 线；走势分解画在主图底边的色带；买卖点标在笔端点旁，“维·”是维持视角，“段”是线段级，“?”是候选，失效的三类点调淡。图上只画标记，含义写在 `README.md` 的“结构窗口”一节（用户 2026-12-09），也不加悬停提示（硬约束 6）。Caps Lock 隐藏结构时这些一起隐藏。
 

@@ -119,10 +119,10 @@ final class WatchlistModel: ObservableObject {
         return Double(quote.price)
     }
 
-    func setAlerts(_ symbol: String, rise: Double?, fall: Double?) {
-        guard let index = items.firstIndex(where: { $0.symbol == symbol }) else { return }
-        items[index].alertRise = rise
-        items[index].alertFall = fall
+    func setAlerts(_ symbol: String, rise: Double?, fall: Double?, floor: Double?, note: String?) {
+        let updated = items.settingPriceAlert(symbol, rise: rise, fall: fall, floor: floor, note: note)
+        guard updated != items else { return }
+        items = updated
         save(items, false)
     }
 
@@ -330,8 +330,8 @@ struct WatchlistView: View {
             .popover(isPresented: Binding(
                 get: { editingAlert == item.symbol },
                 set: { if !$0 { editingAlert = nil } })) {
-                AlertEditor(item: item, currentPrice: model.currentPrice(item.symbol)) { rise, fall in
-                    model.setAlerts(item.symbol, rise: rise, fall: fall)
+                AlertEditor(item: item, currentPrice: model.currentPrice(item.symbol)) { rise, fall, floor, note in
+                    model.setAlerts(item.symbol, rise: rise, fall: fall, floor: floor, note: note)
                 } onClose: {
                     editingAlert = nil
                 }
@@ -367,10 +367,16 @@ struct WatchlistView: View {
     }
 }
 
+/// 如「↑18.26 ↓17.00–17.30」；进了区间、只剩跌破时是「破17.00」。
 private func alertSummary(_ item: Security) -> String? {
     var parts: [String] = []
     if let rise = item.alertRise { parts.append("↑" + TickerFormat.price(rise)) }
-    if let fall = item.alertFall { parts.append("↓" + TickerFormat.price(fall)) }
+    switch (item.alertFall, item.alertFloor) {
+    case let (fall?, floor?): parts.append("↓" + TickerFormat.price(floor) + "–" + TickerFormat.price(fall))
+    case let (fall?, nil): parts.append("↓" + TickerFormat.price(fall))
+    case let (nil, floor?): parts.append("破" + TickerFormat.price(floor))
+    case (nil, nil): break
+    }
     return parts.isEmpty ? nil : parts.joined(separator: " ")
 }
 
@@ -453,19 +459,21 @@ struct AlertSettingsSection: View {
     }
 }
 
-/// 设置一只票的到价提醒：涨到多少、跌到多少时提醒，可以只填一个。
+/// 设置一只票的到价提醒：涨到、跌到、跌破三个价，可以只填其中几个；备注写买入计划，随提醒一起显示。
 struct AlertEditor: View {
     let item: Security
     let currentPrice: Double?
-    let onSave: (_ rise: Double?, _ fall: Double?) -> Void
+    let onSave: (_ rise: Double?, _ fall: Double?, _ floor: Double?, _ note: String?) -> Void
     let onClose: () -> Void
 
     @State private var rise: String
     @State private var fall: String
+    @State private var floor: String
+    @State private var note: String
     @State private var problem: String?
 
     init(item: Security, currentPrice: Double?,
-         onSave: @escaping (_ rise: Double?, _ fall: Double?) -> Void,
+         onSave: @escaping (_ rise: Double?, _ fall: Double?, _ floor: Double?, _ note: String?) -> Void,
          onClose: @escaping () -> Void) {
         self.item = item
         self.currentPrice = currentPrice
@@ -473,6 +481,8 @@ struct AlertEditor: View {
         self.onClose = onClose
         _rise = State(initialValue: item.alertRise.map(TickerFormat.price) ?? "")
         _fall = State(initialValue: item.alertFall.map(TickerFormat.price) ?? "")
+        _floor = State(initialValue: item.alertFloor.map(TickerFormat.price) ?? "")
+        _note = State(initialValue: item.alertNote ?? "")
     }
 
     var body: some View {
@@ -483,27 +493,26 @@ struct AlertEditor: View {
                 Text(currentPrice.map { "现价 " + TickerFormat.price($0) } ?? "暂无现价")
                     .foregroundStyle(.secondary)
             }
-            HStack {
-                Text("涨到")
-                TextField("不提醒", text: $rise).frame(width: 100)
-                Text("时提醒")
-            }
-            HStack {
-                Text("跌到")
-                TextField("不提醒", text: $fall).frame(width: 100)
-                Text("时提醒")
+            priceRow("涨到", text: $rise, suffix: "时提醒")
+            priceRow("跌到", text: $fall, suffix: "时提醒")
+            priceRow("跌破", text: $floor, suffix: "时提醒")
+            HStack(alignment: .firstTextBaseline) {
+                Text("备注")
+                TextField("不填", text: $note, axis: .vertical)
+                    .lineLimit(2...4)
             }
             if let problem {
                 Text(problem)
                     .font(.callout)
                     .foregroundStyle(.red)
             }
-            Text("每条提醒触发一次后自动关闭。留空表示不提醒。")
+            Text("「跌到」和「跌破」之间是买入区间：跌进区间时提醒，跌破时再提醒一次。每条提醒触发一次后自动关闭，留空表示不提醒；备注随提醒一起显示。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("清除提醒") {
-                    onSave(nil, nil)
+                    onSave(nil, nil, nil, nil)
                     onClose()
                 }
                 .disabled(!item.hasPriceAlert)
@@ -515,27 +524,34 @@ struct AlertEditor: View {
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .frame(width: 340)
+    }
+
+    private func priceRow(_ label: String, text: Binding<String>, suffix: String) -> some View {
+        HStack {
+            Text(label)
+            TextField("不提醒", text: text).frame(width: 100)
+            Text(suffix)
+        }
     }
 
     private func save() {
-        let riseText = rise.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallText = fall.trimmingCharacters(in: .whitespacesAndNewlines)
-        let riseValue = TickerFormat.parsePrice(riseText)
-        let fallValue = TickerFormat.parsePrice(fallText)
-        if !riseText.isEmpty && riseValue == nil {
-            problem = "「涨到」请填大于 0 的数字"
-            return
+        var values: [Double?] = []
+        for (label, text) in [("涨到", rise), ("跌到", fall), ("跌破", floor)] {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = TickerFormat.parsePrice(trimmed)
+            if !trimmed.isEmpty && value == nil {
+                problem = "「\(label)」请填大于 0 的数字"
+                return
+            }
+            values.append(value)
         }
-        if !fallText.isEmpty && fallValue == nil {
-            problem = "「跌到」请填大于 0 的数字"
-            return
-        }
-        if let message = PriceAlertCheck.problem(rise: riseValue, fall: fallValue, current: currentPrice) {
+        if let message = PriceAlertCheck.problem(rise: values[0], fall: values[1], floor: values[2],
+                                                 note: note, current: currentPrice) {
             problem = message
             return
         }
-        onSave(riseValue, fallValue)
+        onSave(values[0], values[1], values[2], note)
         onClose()
     }
 }
