@@ -438,11 +438,13 @@ fn break_last_pen(
 
 /// 加入一个已确认分型，按课程严格笔更新端点。返回被改写的第一根笔的位置（笔破坏时前一笔延伸，
 /// 它的确认时间要重新计算）；只追加或替换末笔终点时返回 None。
+#[allow(clippy::too_many_arguments)]
 fn push_strict_fractal(
     bars: &[NewBar],
     indexed: &mut Vec<(FX, usize)>,
     endpoints: &mut Vec<usize>,
     free: &mut Vec<usize>,
+    provisional: &mut Option<usize>,
     fx: FX,
     bar_index: usize,
     min_bi_len: usize,
@@ -465,14 +467,15 @@ fn push_strict_fractal(
     let last = *endpoints.last().expect("strict pen has an endpoint");
     if indexed[last].0.mark != indexed[current].0.mark {
         // 已成立的反向笔保留（课程 04.2）：新极值只能从末笔终点接一笔。反向运动已越过末笔起点时，
-        // 去包含后 4 根就按强转在分型确认时成笔，不等价格回到末笔终点之外（用户 2026-12-08，网宿科技
-        // 5 分 17.44→16.50）。
+        // 去包含后 4 根就按强转在分型确认时先画成笔，不等价格回到末笔终点之外（用户 2026-12-08，网宿科技
+        // 5 分 17.44→16.50）。这根强转笔在走出下一笔之前是暂定的，被破坏时撤掉，见 [`break_on_raw_bar`]。
         let crosses_start = endpoints
             .iter()
             .rev()
             .nth(1)
             .is_some_and(|&start| beyond(&indexed[current].0, &indexed[start].0));
-        if strict_pair_is_valid(bars, &indexed[last], &indexed[current], distance)
+        let normal = strict_pair_is_valid(bars, &indexed[last], &indexed[current], distance);
+        if normal
             || (crosses_start
                 && strict_pair_is_valid(
                     bars,
@@ -482,6 +485,7 @@ fn push_strict_fractal(
                 ))
         {
             endpoints.push(current);
+            *provisional = (!normal).then_some(current);
         }
         return None;
     }
@@ -524,32 +528,71 @@ fn push_strict_fractal(
     }
 }
 
+/// 原始 K 线越过分型：底分型之下或顶分型之上。
+fn raw_beyond(raw: &RawBar, fx: &FX) -> bool {
+    match fx.mark {
+        Mark::D => raw.low < fx.low,
+        Mark::G => raw.high > fx.high,
+    }
+}
+
 /// 笔破坏在价格越过末笔终点的那根原始 K 线上就执行，不等新的分型确认（用户 2026-11-07，雪人集团
 /// 11-02）：末笔起点之后已有越过起点的反向分型，这时末笔再延伸，起点就不再是笔内极值。前一笔延伸到
 /// 这段极值后回到未完成；从那里起的新笔等分型确认后再核对。返回值同 [`push_strict_fractal`]。
+///
+/// 分型确认时先画的强转笔（`provisional`）还没走出下一笔，价格就回到它起点之外，强转笔被破坏：撤掉它，
+/// 它的起点即末笔终点已被越过，末笔按笔破坏重画（用户 2026-12-09，上证指数 30 分 3649.47→3685.62
+/// 之后跌破 3649.47，重画成 3455.04→3685.62）。
 fn break_on_raw_bar(
     bars: &[NewBar],
     indexed: &[(FX, usize)],
     endpoints: &mut Vec<usize>,
+    provisional: &mut Option<usize>,
     raw: &RawBar,
     min_bi_len: usize,
 ) -> Option<usize> {
+    let undone = match provisional.take() {
+        Some(end) if endpoints.last() == Some(&end) => {
+            let strong_start = endpoints[endpoints.len() - 2];
+            if raw_beyond(raw, &indexed[strong_start].0) {
+                endpoints.pop();
+                Some(end)
+            } else {
+                *provisional = Some(end);
+                None
+            }
+        }
+        // 强转笔之后已走出下一笔，或终点已延伸成普通笔：不再暂定。
+        _ => None,
+    };
+    let restore = |endpoints: &mut Vec<usize>| {
+        if let Some(end) = undone {
+            endpoints.push(end);
+        }
+    };
+
     let [.., start, last] = endpoints.as_slice() else {
+        restore(endpoints);
         return None;
     };
     let (start, last) = (*start, *last);
-    let crossed = match indexed[last].0.mark {
-        Mark::D => raw.low < indexed[last].0.low,
-        Mark::G => raw.high > indexed[last].0.high,
-    };
-    if !crossed {
+    if !raw_beyond(raw, &indexed[last].0) {
+        restore(endpoints);
         return None;
     }
-    let peak = peak_beyond(indexed, start, indexed.len())?;
+    let Some(peak) = peak_beyond(indexed, start, indexed.len()) else {
+        restore(endpoints);
+        return None;
+    };
     let before = endpoints.len();
     match break_last_pen(bars, indexed, endpoints, peak, min_bi_len) {
         PenBreak::Extended => Some(before.saturating_sub(3)),
-        PenBreak::Strong | PenBreak::Unchanged => None,
+        // 前一笔延伸不成立时按笔破坏的强转重新成笔，此后不再暂定。
+        PenBreak::Strong => None,
+        PenBreak::Unchanged => {
+            restore(endpoints);
+            None
+        }
     }
 }
 
@@ -585,6 +628,8 @@ pub(crate) struct StrictState {
     pub indexed: Vec<(FX, usize)>,
     endpoints: Vec<usize>,
     free: Vec<usize>,
+    /// 分型确认时先画、还没走出下一笔的强转笔终点（`indexed` 下标）。
+    provisional: Option<usize>,
     confirmed_at_by_pen: Vec<Option<DateTime<Utc>>>,
 }
 
@@ -596,6 +641,7 @@ impl Default for StrictState {
             indexed: vec![],
             endpoints: vec![],
             free: vec![],
+            provisional: None,
             confirmed_at_by_pen: vec![],
         }
     }
@@ -609,6 +655,7 @@ impl StrictState {
             mut indexed,
             mut endpoints,
             mut free,
+            mut provisional,
             mut confirmed_at_by_pen,
         } = std::mem::take(self);
         for raw in raw_bars {
@@ -681,6 +728,7 @@ impl StrictState {
                         &mut indexed,
                         &mut endpoints,
                         &mut free,
+                        &mut provisional,
                         fx,
                         center_index,
                         min_bi_len,
@@ -695,7 +743,14 @@ impl StrictState {
             }
 
             // 笔破坏在越过末笔终点的当根原始 K 线执行；延伸后的前一笔回到未完成。
-            let rewrite_from = break_on_raw_bar(&merged, &indexed, &mut endpoints, raw, min_bi_len);
+            let rewrite_from = break_on_raw_bar(
+                &merged,
+                &indexed,
+                &mut endpoints,
+                &mut provisional,
+                raw,
+                min_bi_len,
+            );
             sync_confirmations(
                 &mut confirmed_at_by_pen,
                 rewrite_from,
@@ -710,6 +765,7 @@ impl StrictState {
             indexed,
             endpoints,
             free,
+            provisional,
             confirmed_at_by_pen,
         };
     }
@@ -747,6 +803,7 @@ impl StrictState {
                     &mut state.indexed,
                     &mut state.endpoints,
                     &mut state.free,
+                    &mut state.provisional,
                     fx,
                     count - 1,
                     min_bi_len,

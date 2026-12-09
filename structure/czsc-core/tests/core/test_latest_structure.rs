@@ -86,6 +86,27 @@ fn reverse_move_beyond_last_pen_start_with_four_merged_bars_is_a_pen_at_once() {
 }
 
 #[test]
+fn strong_reversal_pen_is_redrawn_when_price_returns_beyond_its_start_before_the_next_pen() {
+    // 10 → 16.5 → 12 之后三根涨到 17.5，越过末笔起点 16.5，按强转先画 12 → 17.5。还没走出下一笔，
+    // 价格就跌回 12 之下：强转笔被破坏，16.5 → 12 也随之作废，10 起的向上笔延伸到 17.5（用户 2026-12-09）。
+    let broken = [
+        13.0, 12.0, 11.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 15.0, 14.0, 13.0, 12.0, 13.0,
+        14.0, 17.0, 16.0, 15.0, 14.0, 13.0, 11.0, 12.0, 13.0,
+    ];
+    assert_eq!(
+        path_pens(&broken),
+        vec![(10.0, 17.5, false), (17.5, 11.0, false)]
+    );
+
+    // 同一段在跌回 12 之前停住：强转笔还没被破坏，照样画。
+    let standing = &broken[..20];
+    assert_eq!(
+        path_pens(standing),
+        vec![(10.0, 16.5, false), (16.5, 12.0, false), (12.0, 17.5, true)]
+    );
+}
+
+#[test]
 fn last_pen_is_shown_before_a_reverse_pen_confirms_it() {
     // 末笔 16.5 → 11 还没有反向笔确认；最后一根 17 没有右侧 K 线，但从 11 起已够 5 根，接出向上笔。
     let path = [
@@ -171,4 +192,27 @@ fn wangsu_30m_shows_the_last_pen_and_the_forming_zone_it_completes() {
     assert_eq!(time(forming.start_time), "2026-12-01 10:30");
     assert_eq!(time(forming.end_time), "2026-12-08 10:00");
     assert_eq!(forming.lifecycle.state, PenZoneLifecycleState::Forming);
+}
+
+// 用户 2026-12-09（上证指数 30 分画图导出 MB1 3455.04 → 3685.62）：3649.47 → 3685.62 去包含后 4 根，
+// 越过 3682.58 先按强转画；12-04 11:00 跌破 3649.47，强转笔被破坏，3682.58 → 3649.47 随之作废，
+// 3455.04 起的向上笔延伸到 3685.62。
+#[test]
+fn shanghai_30m_broken_strong_reversal_redraws_one_up_pen() {
+    let bars = read_frozen_bars(
+        include_str!("../fixtures/sh000001_30m_20261209.csv"),
+        Freq::F30,
+        FrozenBarIds::RowIndex,
+    );
+    let analysis = analyze_bars(bars).unwrap();
+    let all = pens(&analysis);
+    let start = all
+        .iter()
+        .position(|pen| pen.0 == "2026-11-26 14:30")
+        .expect("pen from 3455.04");
+    assert_eq!(
+        all[start],
+        pen("2026-11-26 14:30", 3455.04, "2026-12-04 10:00", 3685.62)
+    );
+    assert_eq!(all[start + 1].0, "2026-12-04 10:00");
 }
