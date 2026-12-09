@@ -17,6 +17,7 @@ let appSources = [
     "app/GlobalHotKey.swift",
     "app/Palette.swift",
     "app/Settings.swift",
+    "app/SettingsWindow.swift",
     "app/StatusController.swift",
     "app/main.swift",
     "chart/StructureCenter.swift",

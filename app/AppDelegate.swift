@@ -5,16 +5,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: StatusController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = Self.mainMenu()
+        NSApp.mainMenu = mainMenu()
         let controller = StatusController(settings: Settings(), service: QuoteService())
         controller.start()
         self.controller = controller
     }
 
+    @objc private func showSettings() {
+        controller?.showSettingsWindow()
+    }
+
     /// 平时主菜单不可见，但输入框里的 ⌘C、⌘V、⌘A、⌘Z 靠它生效；开着窗口、成为普通 App 时（见 DockPresence）
     /// 屏幕顶部显示这份菜单：应用菜单、编辑、窗口。
-    private static func mainMenu() -> NSMenu {
+    private func mainMenu() -> NSMenu {
         let app = NSMenu(title: "Tidemark")
+        let settings = app.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        app.addItem(.separator())
         app.addItem(withTitle: "隐藏 Tidemark", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(withTitle: "退出 Tidemark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

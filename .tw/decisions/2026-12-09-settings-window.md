@@ -1,0 +1,26 @@
+---
+title: "名称、颜色、刷新、隐藏、开机启动收进设置窗口，下拉菜单只留入口"
+scope: ["self:app/SettingsWindow.swift", "self:app/StatusController.swift", "self:app/AppDelegate.swift"]
+source: ["self:app/SettingsWindow.swift"]
+status: "accepted"
+tags: ["设置窗口", "Settings", "下拉菜单", "名称显示", "颜色", "刷新间隔", "隐藏菜单栏行情", "隐藏快捷键", "开机自动启动"]
+symbols: ["SettingsModel", "SettingsView", "SettingsWindowController", "Preferences", "LoginItem"]
+related: ["decisions/2026-12-09-windows-in-command-tab.md", "rules/refresh-trading-hours.md"]
+---
+# 名称、颜色、刷新、隐藏、开机启动收进设置窗口，下拉菜单只留入口
+
+用户 2026-12-09 截了下拉菜单里的这一段，要求“做一个 Settings 页面，把这些选项放到 settings 里”：名称显示、颜色、刷新间隔、隐藏菜单栏行情、隐藏快捷键（全局）、开机自动启动。
+
+- 下拉菜单里这六项换成一项「设置…」（⌘,），打开设置窗口；成为普通 App 时应用菜单里也有「设置…」。
+- 窗口里改了立即生效，没有“保存”按钮。偏好设置仍由 `Settings` 存取，菜单栏重画、重新注册全局快捷键、改刷新定时仍在 `StatusController`；窗口只经 `PreferencesAccess` 读写。
+- 隐藏菜单栏行情也移进了窗口：日常靠全局快捷键切换，按了快捷键，开着的设置窗口跟着变。
+- 异常状态仍留在下拉菜单里：全局快捷键被别的程序占用时，菜单里有一项写明并通向设置窗口，设置窗口的快捷键下面也写明；通知权限被关的那一项不变。
+- 开机自动启动等系统批准时，开关显示为开，下面写明并给出去系统设置的按钮；从系统设置切回来时重新读登录项状态。
+- 说明写成每一项下面的小字，不加悬停提示（项目规则 6）。
+
+## 备选
+- 把「隐藏菜单栏行情」留在下拉菜单：它是开关不是偏好，用鼠标点更快。用户截图里包含这一项，按用户的要求移走；快捷键关掉后只能进设置窗口切换。
+- 把自选管理窗口底部的提醒设置也搬过来：用户没有要求，没动。
+
+## 后果
+设置窗口是第三种标题栏窗口，同样经 `DockPresence.show()` 临时成为普通 App。

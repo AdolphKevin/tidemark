@@ -103,4 +103,10 @@ final class Settings {
         get { defaults.bool(forKey: "hideQuotes") }
         set { defaults.set(newValue, forKey: "hideQuotes") }
     }
+
+    /// 设置窗口里显示的那几项的当前值。
+    var preferences: Preferences {
+        Preferences(nameStyle: nameStyle, colorStyle: colorStyle, refreshSeconds: refreshSeconds,
+                    hideQuotes: hideQuotes, hotKey: hotKey)
+    }
 }

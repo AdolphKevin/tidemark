@@ -1,6 +1,5 @@
 import AppKit
 import TidemarkCore
-import ServiceManagement
 
 /// 菜单栏上的行情和点开后的下拉菜单。
 @MainActor
@@ -20,6 +19,7 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var headerItem = NSMenuItem()
     private var rowItems: [String: NSMenuItem] = [:]
     private var watchlistWindow: WatchlistWindowController?
+    private var settingsWindow: SettingsWindowController?
     private var hotKey: GlobalHotKey?
     private var hotKeyProblem: String?
     private let notifier = Notifier()
@@ -270,51 +270,20 @@ final class StatusController: NSObject, NSMenuDelegate {
             recompute.isEnabled = list.contains { StructureCenter.supports($0.symbol) }
             menu.addItem(recompute)
         }
-        menu.addItem(.separator())
-        menu.addItem(choiceItem("名称显示", choices: [
-            ("全称", NameStyle.full.rawValue),
-            ("简称（前两个字）", NameStyle.short.rawValue),
-            ("不显示名称", NameStyle.hidden.rawValue),
-        ], current: settings.nameStyle.rawValue, action: #selector(chooseNameStyle(_:))))
-        menu.addItem(choiceItem("颜色", choices: [
-            ("低调：暗灰，涨跌微带红绿", ColorStyle.subtle.rawValue),
-            ("低调：暗灰，不分涨跌", ColorStyle.subtleMono.rawValue),
-            ("醒目：红涨绿跌", ColorStyle.redUp.rawValue),
-            ("醒目：绿涨红跌", ColorStyle.greenUp.rawValue),
-            ("醒目：白色，不分涨跌", ColorStyle.none.rawValue),
-        ], current: settings.colorStyle.rawValue, action: #selector(chooseColorStyle(_:))))
-        let refreshItem = choiceItem("刷新间隔", choices: Settings.refreshChoices.map { ("\($0) 秒", String($0)) },
-                                     current: String(settings.refreshSeconds), action: #selector(chooseRefresh(_:)))
-        let note = NSMenuItem(title: "只在 9:25–11:30、13:00–15:00 内刷新，其他时间不刷新", action: nil, keyEquivalent: "")
-        note.isEnabled = false
-        refreshItem.submenu?.addItem(.separator())
-        refreshItem.submenu?.addItem(note)
-        menu.addItem(refreshItem)
-        let hide = item("隐藏菜单栏行情", #selector(toggleHideQuotes), key: settings.hotKey.letter ?? "")
-        hide.keyEquivalentModifierMask = HotKeyChoice.menuModifiers
-        hide.state = settings.hideQuotes ? .on : .off
-        menu.addItem(hide)
-        menu.addItem(choiceItem("隐藏快捷键（全局）", choices: HotKeyChoice.allCases.map { ($0.title, $0.rawValue) },
-                                current: settings.hotKey.rawValue, action: #selector(chooseHotKey(_:))))
-        if let hotKeyProblem {
-            let note = NSMenuItem(title: hotKeyProblem, action: nil, keyEquivalent: "")
-            note.isEnabled = false
-            menu.addItem(note)
-        }
-
-        if notifier.isDenied {
+        // 异常状态留在菜单里，点了去能处理的地方。
+        if notifier.isDenied || hotKeyProblem != nil {
             menu.addItem(.separator())
-            menu.addItem(item("通知权限已关闭，提醒弹不出来，点这里去系统设置开启", #selector(openNotificationSettings)))
+            if notifier.isDenied {
+                menu.addItem(item("通知权限已关闭，提醒弹不出来，点这里去系统设置开启", #selector(openNotificationSettings)))
+            }
+            if hotKeyProblem != nil {
+                menu.addItem(item("隐藏快捷键 \(settings.hotKey.title) 已被其他程序占用，点这里去设置里换一个",
+                                  #selector(showSettingsWindow)))
+            }
         }
 
         menu.addItem(.separator())
-        let login = item("开机自动启动", #selector(toggleLaunchAtLogin))
-        switch SMAppService.mainApp.status {
-        case .enabled: login.state = .on
-        case .requiresApproval: login.state = .mixed
-        default: login.state = .off
-        }
-        menu.addItem(login)
+        menu.addItem(item("设置…", #selector(showSettingsWindow), key: ","))
         let quit = NSMenuItem(title: "退出潮痕", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
@@ -430,19 +399,6 @@ final class StatusController: NSObject, NSMenuDelegate {
         return item
     }
 
-    private func choiceItem(_ title: String, choices: [(String, String)], current: String, action: Selector) -> NSMenuItem {
-        let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-        for (label, value) in choices {
-            let choice = item(label, action, symbol: value)
-            choice.state = value == current ? .on : .off
-            submenu.addItem(choice)
-        }
-        parent.submenu = submenu
-        return parent
-    }
-
     // MARK: - 操作
 
     @objc private func showWatchlistWindow() {
@@ -465,6 +421,34 @@ final class StatusController: NSObject, NSMenuDelegate {
         }
         notifier.refreshStatus()
         watchlistWindow?.present()
+    }
+
+    /// 主菜单的「设置…」也走这里。
+    @objc func showSettingsWindow() {
+        if settingsWindow == nil {
+            let access = PreferencesAccess(
+                load: { [settings] in settings.preferences },
+                save: { [weak self] prefs in self?.savePreferences(prefs) },
+                hotKeyProblem: { [weak self] in self?.hotKeyProblem })
+            settingsWindow = SettingsWindowController(model: SettingsModel(access: access))
+        }
+        settingsWindow?.present()
+    }
+
+    /// 设置窗口里的改动：保存，菜单栏、全局快捷键、刷新定时立即跟着变。
+    private func savePreferences(_ new: Preferences) {
+        let old = settings.preferences
+        settings.nameStyle = new.nameStyle
+        settings.colorStyle = new.colorStyle
+        settings.refreshSeconds = new.refreshSeconds
+        settings.hideQuotes = new.hideQuotes
+        settings.hotKey = new.hotKey
+        if new.hotKey != old.hotKey { registerHotKey() }
+        renderBar()
+        // 自选管理窗口里现价的颜色跟着配色走。
+        if new.colorStyle != old.colorStyle { watchlistWindow?.model.quotesChanged() }
+        if old.hideQuotes, !new.hideQuotes { releaseHeldAlerts() }
+        if new.refreshSeconds != old.refreshSeconds { refresh() }
     }
 
     private func alertPreferences() -> AlertPreferences {
@@ -562,58 +546,16 @@ final class StatusController: NSObject, NSMenuDelegate {
         NSWorkspace.shared.open(url)
     }
 
-    @objc private func chooseNameStyle(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let style = NameStyle(rawValue: raw) else { return }
-        settings.nameStyle = style
-        renderBar()
-    }
-
-    @objc private func chooseColorStyle(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let style = ColorStyle(rawValue: raw) else { return }
-        settings.colorStyle = style
-        renderBar()
-    }
-
-    @objc private func chooseRefresh(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let seconds = Int(raw) else { return }
-        settings.refreshSeconds = seconds
-        refresh()
-    }
-
-    @objc private func toggleHideQuotes() {
+    /// 全局快捷键按下：隐藏或重新显示行情，开着的设置窗口跟着变。
+    private func toggleHideQuotes() {
         settings.hideQuotes.toggle()
         renderBar()
         if !settings.hideQuotes { releaseHeldAlerts() }
+        settingsWindow?.model.reload()
     }
 
     @objc private func openNotificationSettings() {
         Notifier.openNotificationSettings()
-    }
-
-    @objc private func chooseHotKey(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let choice = HotKeyChoice(rawValue: raw) else { return }
-        settings.hotKey = choice
-        registerHotKey()
-        renderBar()
-    }
-
-    @objc private func toggleLaunchAtLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "无法更改开机自动启动"
-            alert.informativeText = error.localizedDescription
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-        }
-        if SMAppService.mainApp.status == .requiresApproval {
-            SMAppService.openSystemSettingsLoginItems()
-        }
     }
 
     /// 下拉菜单里的改动：刷新菜单栏，并让打开着的自选管理窗口同步。
