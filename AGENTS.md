@@ -8,7 +8,7 @@ Tidemark 是唯一在维护的产品：菜单栏行情与提醒，加上单票�
 
 1. **计算只在 Rust**：K 线校验、前复权、分型、笔、线段、中枢（含级别、维持保留）、走势分解、买卖点、均线、MACD 都在 `bars/src/`、`structure/` 的 Rust 里算；Rust 不联网、不读写文件。Swift 只负责取数、缓存、界面和命令行，结果原样交给页面或输出。
 2. **结构核心是迁入的，不是重写的**：`structure/czsc-core/` 来自 chan-product，算法、冻结数据和测试随结构纠正才改。结构纠正由用户带证据和预期结构提出（结构窗口画图导出的 JSON，或结构窗口按 N 标出的笔 B、线段 L、中枢 Z 编号，对应 `tidemark-cli structure <代码> --cached --full` 里的 `no`），先对齐预期再动代码；笔、中枢的读法以 `review/user-method.md` 的“八、结构读法”为准。
-3. **产品做减法**：选股、结构事件推送、自动跟踪名单不在当前产品里；要加先问用户。只保留产品链路用到的代码。买卖点只在结构窗口和 `tidemark-cli` 里按同级别分解、中枢维持两个视角标出（用户 2026-12-09），不生成仓位或交易指令；读法以 `review/user-method.md` 的“八、结构读法”为准。
+3. **产品做减法**：选股、结构事件推送、自动跟踪名单不在当前产品里；要加先问用户。只保留产品链路用到的代码；评估结构算法的开发工具 `structure/replay` 不进产品（用户 2026-12-10）。买卖点只在结构窗口和 `tidemark-cli` 里按同级别分解、中枢维持两个视角标出（用户 2026-12-09），不生成仓位或交易指令；读法以 `review/user-method.md` 的“八、结构读法”为准。
 4. **计算时机**：结构（分型、笔、线段、中枢）只在加入自选、用户点重算（结构窗口、菜单“重算全部自选的结构”、自选管理窗口多选）时计算，只算已收盘的 K 线；盘中不自动算结构。结构窗口开着时每 5 秒把最新 K 线（含未收盘的一根）接在结构后面显示，只重算均线和 MACD（用户 2026-12-09）。
 5. **行情来源固定**：沪深京证券的日线取通达信离线包里的单个成员，腾讯补包里还没有的日子；分钟线取腾讯；除权资料取新浪，等比前复权。腾讯和离线包都没有的通达信自编指数（如 880003），日线和分钟线都取通达信行情服务器，不复权。来源失败如实标在对应级别，不换来源。能不能算结构只看有没有 K 线来源，不按市场前缀限制（用户 2026-12-09）。口径见 `.tw/decisions/2026-12-08-structure-market-data.md`、`.tw/decisions/2026-12-09-structure-any-kline.md`。
 6. **非必要不加悬停提示和说明文字**（用户 2026-12-08、12-09）：菜单、窗口和图表页都不加 tooltip、`.help`、`title`。结构图上只放结构、行情读数和状态（复权、计算时间、K 线更新时间、取数失败的原因），标记的含义写在 `README.md`（用户 2026-12-09：备注性的文字影响看结构）；菜单和窗口要说明的写在界面文字或画图的操作提示里。现有的悬停提示只有菜单栏 ⚠︎ 过期提示，用来说明异常状态；结构图光标旁的单根 K 线信息是用户 2026-12-08 要的行情读数，不是说明文字。
@@ -26,6 +26,7 @@ cargo test --workspace     # Rust 测试
 - 直接 `swift build` 前先 `cargo build --locked --release -p tidemark-structure --target-dir target`；`build.sh`、`test.sh` 已包含这一步。
 - `./build.sh install` 会退出并替换用户正在用的 Tidemark，同时装 `~/.local/bin/tidemark-cli`：先问用户。
 - 试 CLI 时用 `TIDEMARK_DATA_DIRECTORY=<临时目录>`，不碰用户的缓存 `~/Library/Application Support/Tidemark/StructureData/`；试 `tidemark-cli alert` 时用 `TIDEMARK_DEFAULTS_DOMAIN=<临时域>`，不碰用户的自选和提醒。
+- 改笔、中枢、买卖点的规则，改前改后各跑一次落点回放作对照（用户 2026-12-10：目标是买卖点更准、能赚钱，不是让某一处标出来；回放不选股、不看环境，它的盈亏不是要做成正数的目标）：`tidemark-cli structure --watchlist --cached --full | cargo run --release -p tidemark-replay`。口径是“到落点就买”，说明在 `structure/replay/README.md`。
 - 结构页在浏览器里预览：`chart/web/sample/payload.js`（不入库、不打包）写成 `window.TIDEMARK_SAMPLE = <tidemark-cli structure <代码> --full 输出数组的第一项>;`，再打开 `chart/web/index.html`。
 
 ## 复盘

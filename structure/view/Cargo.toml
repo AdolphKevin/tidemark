@@ -5,7 +5,8 @@ edition = "2024"
 publish = false
 
 [lib]
-crate-type = ["staticlib"]
+# rlib 给开发工具 structure/replay 调用同一套计算；产品只链接 staticlib。
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }

@@ -10,7 +10,7 @@ use std::{
 
 use chrono::NaiveDateTime;
 use czsc_core::{
-    HigherLevelPen, analyze_bars_with_higher_pens,
+    HigherLevelPen, StructureAnalysis, analyze_bars_with_higher_pens,
     objects::{
         bar::RawBar,
         direction::Direction,
@@ -150,14 +150,21 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
     }))
 }
 
-/// 返回这个级别的页面数据，以及它的笔（按所在 K 线的时间范围表示），供小一级别判断。
-fn build_level(
+/// 一个级别的结构和买卖点。结构窗口的数据和开发工具 `structure/replay` 都从这里取，两边是同一套计算。
+pub struct LevelStructure {
+    pub analysis: StructureAnalysis,
+    /// 这个级别的笔，按所在 K 线的时间范围表示，供小一级别判断。
+    pub pens: Vec<HigherLevelPen>,
+    /// 买卖点，字段同结构 JSON 的 `points`。
+    pub points: Vec<Value>,
+}
+
+pub fn compute_level(
     period: Period,
     symbol: &str,
-    adjustment: &str,
-    bars: Vec<Bar>,
+    bars: &[Bar],
     higher: &[HigherLevelPen],
-) -> Result<(Value, Vec<HigherLevelPen>), String> {
+) -> Result<LevelStructure, String> {
     let symbol: Arc<str> = symbol.into();
     let freq = match period {
         Period::Daily => Freq::D,
@@ -195,7 +202,7 @@ fn build_level(
             });
         (after, ends.get(index).copied().unwrap_or(time))
     };
-    let own_pens: Vec<_> = analysis
+    let pens = analysis
         .bis
         .iter()
         .map(|pen| HigherLevelPen {
@@ -204,6 +211,30 @@ fn build_level(
             end: window(pen.fx_b.dt),
         })
         .collect();
+    let points = points::build_points(bars, &indicators::macd(bars), &analysis)?
+        .iter()
+        .map(|signal| signal.to_json(|value| period.format(value.naive_utc())))
+        .collect();
+    Ok(LevelStructure {
+        analysis,
+        pens,
+        points,
+    })
+}
+
+/// 返回这个级别的页面数据，以及它的笔，供小一级别判断。
+fn build_level(
+    period: Period,
+    symbol: &str,
+    adjustment: &str,
+    bars: Vec<Bar>,
+    higher: &[HigherLevelPen],
+) -> Result<(Value, Vec<HigherLevelPen>), String> {
+    let LevelStructure {
+        analysis,
+        pens: own_pens,
+        points,
+    } = compute_level(period, symbol, &bars, higher)?;
 
     let time = |value: chrono::DateTime<chrono::Utc>| period.format(value.naive_utc());
     let point = |dt, price| json!({"t": time(dt), "price": price});
@@ -303,10 +334,6 @@ fn build_level(
         .collect();
     let ma = indicators::moving_averages(&bars);
     let macd = indicators::macd(&bars);
-    let points = points::build_points(&bars, &macd, &analysis)?
-        .iter()
-        .map(|signal| signal.to_json(time))
-        .collect::<Vec<_>>();
     Ok((
         json!({
             "label": period.label(), "adjustment": adjustment, "ma": ma, "macd": macd,

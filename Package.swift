@@ -59,7 +59,7 @@ let structureSources = [
 ]
 
 let cliSources = ["cli/main.swift"]
-let structureNonSources = ["chart/web", "bars/Cargo.toml", "bars/src", "structure/czsc-core",
+let structureNonSources = ["chart/web", "bars/Cargo.toml", "bars/src", "structure/czsc-core", "structure/replay",
                            "structure/view/Cargo.toml", "structure/view/include", "structure/view/src"]
 
 // File lists keep the package organized by domain.

@@ -261,6 +261,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidemark-replay"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "czsc-core",
+ "serde",
+ "serde_json",
+ "tidemark-bars",
+ "tidemark-structure",
+]
+
+[[package]]
 name = "tidemark-structure"
 version = "0.1.0"
 dependencies = [
