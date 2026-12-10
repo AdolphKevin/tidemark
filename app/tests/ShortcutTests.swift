@@ -4,7 +4,7 @@ import Testing
 @testable import TidemarkCore
 
 // 需求（用户 2026-12-09）：隐藏行情、展开菜单两个全局快捷键可以自己录；系统占用的组合按内置名单直接拒绝。
-// 至少按住 ⌃⌥⌘ 中的两个（功能键一个），两个快捷键不能一样；旧版只能选固定几项的设置升级后照旧。
+// 至少按住 ⌃⌥⌘ 中的一个（用户 2026-12-10 去掉了至少两个的限制），两个快捷键不能一样；旧版只能选固定几项的设置升级后照旧。
 
 @Suite struct ShortcutRules {
     func key(_ code: Int, _ modifiers: Shortcut.Modifiers) -> Shortcut { Shortcut(keyCode: code, modifiers: modifiers) }
@@ -20,22 +20,29 @@ import Testing
         #expect(key(kVK_Space, [.option, .command]).problem(conflictingWith: nil, otherName: "")?.contains("访达搜索") == true)
         #expect(key(kVK_Escape, [.option, .command]).problem(conflictingWith: nil, otherName: "")?.contains("强制退出") == true)
         #expect(key(kVK_ANSI_4, [.control, .shift, .command]).problem(conflictingWith: nil, otherName: "")?.contains("截取") == true)
+        // 只带一个修饰键的系统快捷键
+        #expect(key(kVK_Space, [.command]).problem(conflictingWith: nil, otherName: "")
+                == "⌘空格 是系统的「聚焦搜索」快捷键，按了不会到潮痕，请换一个")
+        #expect(key(kVK_Tab, [.command]).problem(conflictingWith: nil, otherName: "")?.contains("切换程序") == true)
+        #expect(key(kVK_UpArrow, [.control]).problem(conflictingWith: nil, otherName: "")?.contains("调度中心") == true)
+        #expect(key(kVK_ANSI_4, [.shift, .command]).problem(conflictingWith: nil, otherName: "")?.contains("截取") == true)
     }
 
-    @Test func needsTwoOfControlOptionCommand() {
-        let reason = "至少要按住 ⌃、⌥、⌘ 中的两个，免得和打字或程序里的常用快捷键冲突"
-        #expect(key(kVK_ANSI_C, [.command]).problem(conflictingWith: nil, otherName: "") == reason)
-        #expect(key(kVK_ANSI_A, [.option]).problem(conflictingWith: nil, otherName: "") == reason)
-        #expect(key(kVK_ANSI_A, [.control, .shift]).problem(conflictingWith: nil, otherName: "") == reason)  // ⇧ 不算
-        #expect(key(kVK_ANSI_A, []).problem(conflictingWith: nil, otherName: "") == reason)
-        #expect(key(kVK_ANSI_J, [.control, .option]).problem(conflictingWith: nil, otherName: "") == nil)
-        #expect(key(kVK_ANSI_J, [.shift, .command, .option]).problem(conflictingWith: nil, otherName: "") == nil)
-    }
-
-    @Test func functionKeysNeedOneModifier() {
+    @Test func oneOfControlOptionCommandIsEnough() {
+        #expect(key(kVK_ANSI_J, [.option]).problem(conflictingWith: nil, otherName: "") == nil)
+        #expect(key(kVK_ANSI_J, [.command]).problem(conflictingWith: nil, otherName: "") == nil)
+        #expect(key(kVK_ANSI_J, [.control]).problem(conflictingWith: nil, otherName: "") == nil)
+        #expect(key(kVK_ANSI_J, [.control, .shift]).problem(conflictingWith: nil, otherName: "") == nil)
         #expect(key(kVK_F5, [.control]).problem(conflictingWith: nil, otherName: "") == nil)
-        #expect(key(kVK_F5, []).problem(conflictingWith: nil, otherName: "") == "功能键至少要按住 ⌃、⌥、⌘ 中的一个")
-        #expect(key(kVK_F5, [.shift]).problem(conflictingWith: nil, otherName: "") == "功能键至少要按住 ⌃、⌥、⌘ 中的一个")
+        #expect(key(kVK_ANSI_J, [.control, .option]).problem(conflictingWith: nil, otherName: "") == nil)
+    }
+
+    @Test func noneOfControlOptionCommandIsRejected() {
+        let reason = "至少要按住 ⌃、⌥、⌘ 中的一个"
+        #expect(key(kVK_ANSI_A, []).problem(conflictingWith: nil, otherName: "") == reason)
+        #expect(key(kVK_ANSI_A, [.shift]).problem(conflictingWith: nil, otherName: "") == reason)  // ⇧ 不算
+        #expect(key(kVK_F5, []).problem(conflictingWith: nil, otherName: "") == reason)
+        #expect(key(kVK_F5, [.shift]).problem(conflictingWith: nil, otherName: "") == reason)
     }
 
     @Test func sameAsOtherShortcutIsRejected() {

@@ -64,21 +64,28 @@ public struct Shortcut: Equatable, Hashable, Sendable {
         if let reserved = Self.reserved[self] {
             return "\(title()) 是系统的「\(reserved)」快捷键，按了不会到潮痕，请换一个"
         }
-        // 功能键平时不打字，带一个修饰键就够；其余键要按住 ⌃⌥⌘ 里的两个，
-        // 否则会抢掉打字（⌥ 加字母打特殊字符）或各个程序里的常用快捷键（⌘C、⌃A 之类）。
-        let required = Self.functionKeys.contains(keyCode) ? 1 : 2
-        if modifiers.strongCount < required {
-            return required == 1
-                ? "功能键至少要按住 ⌃、⌥、⌘ 中的一个"
-                : "至少要按住 ⌃、⌥、⌘ 中的两个，免得和打字或程序里的常用快捷键冲突"
+        // 一个都不按（只有 ⇧ 也算）时全局快捷键会把这个键从打字里抢走；按一个就行（用户 2026-12-10 去掉了至少两个的限制）。
+        if modifiers.strongCount == 0 {
+            return "至少要按住 ⌃、⌥、⌘ 中的一个"
         }
         if self == other { return "和\(otherName)的快捷键一样，请换一个" }
         return nil
     }
 
-    /// 系统占用的组合：注册时系统不一定报错，但按了到不了潮痕。只列至少带两个修饰键的，
-    /// 少于两个的已经被上面的规则挡住。
+    /// 系统占用的组合：注册时系统不一定报错，但按了到不了潮痕。只列带 ⌃⌥⌘ 的，
+    /// 一个都不带的已经被上面的规则挡住。
     static let reserved: [Shortcut: String] = [
+        Shortcut(keyCode: kVK_Space, modifiers: [.command]): "聚焦搜索",
+        Shortcut(keyCode: kVK_Space, modifiers: [.control]): "切换输入法",
+        Shortcut(keyCode: kVK_Tab, modifiers: [.command]): "切换程序",
+        Shortcut(keyCode: kVK_Tab, modifiers: [.shift, .command]): "切换程序",
+        Shortcut(keyCode: kVK_UpArrow, modifiers: [.control]): "调度中心",
+        Shortcut(keyCode: kVK_DownArrow, modifiers: [.control]): "应用程序窗口",
+        Shortcut(keyCode: kVK_LeftArrow, modifiers: [.control]): "向左移动一个空间",
+        Shortcut(keyCode: kVK_RightArrow, modifiers: [.control]): "向右移动一个空间",
+        Shortcut(keyCode: kVK_ANSI_3, modifiers: [.shift, .command]): "截屏",
+        Shortcut(keyCode: kVK_ANSI_4, modifiers: [.shift, .command]): "截取所选部分",
+        Shortcut(keyCode: kVK_ANSI_5, modifiers: [.shift, .command]): "截屏和录屏",
         Shortcut(keyCode: kVK_ANSI_Q, modifiers: [.control, .command]): "锁定屏幕",
         Shortcut(keyCode: kVK_ANSI_F, modifiers: [.control, .command]): "全屏",
         Shortcut(keyCode: kVK_Space, modifiers: [.control, .command]): "表情与符号",
@@ -94,11 +101,6 @@ public struct Shortcut: Equatable, Hashable, Sendable {
         Shortcut(keyCode: kVK_ANSI_4, modifiers: [.control, .shift, .command]): "截取所选部分到剪贴板",
         Shortcut(keyCode: kVK_ANSI_5, modifiers: [.control, .shift, .command]): "截屏",
         Shortcut(keyCode: kVK_ANSI_Q, modifiers: [.option, .shift, .command]): "立即退出登录",
-    ]
-
-    static let functionKeys: Set<Int> = [
-        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
-        kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20,
     ]
 
     /// 不随键盘布局变的键。
