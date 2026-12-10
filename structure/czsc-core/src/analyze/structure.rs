@@ -344,16 +344,20 @@ fn advance_maintenance(zone: &mut PenZone, bis: &[BI], current: usize, now: Date
     }
 }
 
-/// 进入笔被首组三笔推翻：向上进入的，三笔里的向下笔跌破进入笔起点；向下进入的反之。被推翻说明
-/// 这三笔跨了两段走势（课程 06.3），进入笔并没有进入中枢。
+/// 同向出中枢前，任一笔越过进入笔起点就推翻候选（用户 2026-12-10）。
+fn crosses_entry_origin(entry: &BI, pen: &BI) -> bool {
+    let origin = start_value(entry);
+    match entry.direction {
+        Direction::Up => component_low(pen) < origin,
+        Direction::Down => component_high(pen) > origin,
+    }
+}
+
+/// 首组三笔越过进入笔起点时不立候选（课程 06.3）。
 fn entry_undone(bis: &[BI], entry: usize) -> bool {
-    let origin = start_value(&bis[entry]);
     bis[entry + 1..=entry + 3]
         .iter()
-        .any(|bi| match bis[entry].direction {
-            Direction::Up => bi.direction == Direction::Down && end_value(bi) < origin,
-            Direction::Down => bi.direction == Direction::Up && end_value(bi) > origin,
-        })
+        .any(|pen| crosses_entry_origin(&bis[entry], pen))
 }
 
 /// 中枢候选：进入笔和首组三笔已定，核心固定，等同向的出中枢笔。
@@ -386,6 +390,7 @@ impl ZoneCandidate {
 
 enum CandidateStep {
     Pending,
+    Invalidated,
     /// 出中枢笔的位置；`third_point` 为真时，第 `current` 根是留在核心外的回试笔。
     Established {
         exit: usize,
@@ -421,7 +426,7 @@ fn extension_of(
 
 /// 中枢的形成要有进中枢的一笔和出中枢的一笔，两笔同向，中间至少三笔（用户 2026-11-08）。出中枢：
 /// 与进入笔同向的笔越过整个中枢的最低（最高）点；或同向笔离开核心后，紧接的回试笔整体留在核心之外。
-/// 反向离开核心不作废候选：先确定进入方向（课程 06.2），价格回到核心仍是这一组的震荡。
+/// 反向离开核心后继续等同向出中枢，直到进入笔起点被越过或形成新的反向核心（用户 2026-12-10）。
 fn step_candidate(
     candidate: &mut ZoneCandidate,
     bis: &[BI],
@@ -441,6 +446,9 @@ fn step_candidate(
                 third_point: false,
             };
         }
+    }
+    if crosses_entry_origin(&bis[candidate.evidence.entry_component], pen) {
+        return CandidateStep::Invalidated;
     }
     if intersects(candidate.low, candidate.high, pen) {
         candidate.component_end = current;
@@ -603,6 +611,7 @@ impl PenZoneState {
             }
             match step_candidate(&mut candidate, bis, current, now) {
                 CandidateStep::Pending => pending.push(candidate),
+                CandidateStep::Invalidated => {}
                 CandidateStep::Established { exit, third_point } => {
                     // 三类点成立时，检查实际的离开笔，回试笔只提供确认。
                     if pen_segments
@@ -780,9 +789,12 @@ impl PenZoneState {
             }
         }
         let components = &bis[entry + 1..=entry + 3];
-        // 只检查后起候选自己的首组三笔；药明康德日线 87.18→106.99 属于这三笔。
+        let detached_from =
+            |older: &ZoneCandidate| !ranges_intersect(older.low, older.high, low, high);
+        // 同向的旧候选仍按新候选首组三笔是否回到旧核心判断归属。
         let inside_older = candidates.iter().any(|older| {
-            (low > older.high || high < older.low)
+            older.evidence.entry_direction == evidence.entry_direction
+                && detached_from(older)
                 && components
                     .iter()
                     .any(|bi| intersects(older.low, older.high, bi))
@@ -790,6 +802,10 @@ impl PenZoneState {
         if inside_older {
             return;
         }
+        // 分离的反向核心取代还没有同向离开笔的候选，首组三笔可以碰到旧核心（用户 2026-12-10）。
+        candidates.retain(|older| {
+            older.evidence.entry_direction == evidence.entry_direction || !detached_from(older)
+        });
         candidates.push(ZoneCandidate {
             low,
             high,

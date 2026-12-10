@@ -263,11 +263,11 @@ fn opposite_direction_exit_does_not_form_a_zone() {
     }
 }
 
-// Course lesson 06.2 "先确定进入方向" (user 2026-11-08, WuXi AppTec daily): once a
-// cluster is entered upward, a lower detached triple whose third pen returns into the
-// first core is still part of that cluster, not a down zone; the upward exit forms it.
+// User correction 2026-12-10 (supersedes the 2026-11-08 WuXi AppTec daily reading):
+// P5 enters the detached core of P6–P8 in the opposite direction. P8 reaches the old
+// core, but the new core replaces the pending P0 candidate. P9 exits the new zone.
 #[test]
-fn return_into_an_older_core_keeps_the_first_entry_direction() {
+fn detached_opposite_core_replaces_pending_zone_even_when_a_pen_returns() {
     for sign in [1.0, -1.0] {
         let values: Vec<_> = [
             10.0, 20.0, 14.0, 22.0, 16.0, 21.0, 13.0, 15.0, 12.0, 18.0, 11.0, 23.0,
@@ -278,14 +278,24 @@ fn return_into_an_older_core_keeps_the_first_entry_direction() {
         let a = derive_structure_analysis(&connected(&values)).unwrap();
         assert_eq!(a.zones.len(), 1);
         let z = &a.zones[0];
-        assert_eq!(z.evidence.entry_component, 0);
-        assert_eq!(z.evidence.completion_component, 10);
+        assert_eq!(z.evidence.entry_component, 5);
+        assert_eq!(z.evidence.first_three, [6, 7, 8]);
+        assert_eq!(z.evidence.exit_component, Some(9));
+        assert_eq!(z.evidence.completion_component, 9);
         assert_eq!(
             (z.low, z.high),
             if sign > 0.0 {
-                (16.0, 20.0)
+                (13.0, 15.0)
             } else {
-                (-20.0, -16.0)
+                (-15.0, -13.0)
+            }
+        );
+        assert_eq!(
+            z.evidence.direction,
+            if sign > 0.0 {
+                PenZoneDirection::Down
+            } else {
+                PenZoneDirection::Up
             }
         );
     }
