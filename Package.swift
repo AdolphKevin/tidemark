@@ -14,6 +14,7 @@ let coreSources = [
 ]
 
 let appSources = [
+    "alerts/AlertBadge.swift",
     "alerts/Notifier.swift",
     "app/AppDelegate.swift",
     "app/DockPresence.swift",

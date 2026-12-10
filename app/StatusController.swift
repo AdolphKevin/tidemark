@@ -485,6 +485,10 @@ final class StatusController: NSObject, NSMenuDelegate {
             title.append(NSAttributedString(string: " ", attributes: base))
             title.append(badge)
         }
+        if security.hasPriceAlert {
+            title.append(NSAttributedString(string: " ", attributes: base))
+            title.append(AlertBadge.attachment(font: rowFont))
+        }
         guard let quote, quote.hasPrice else {
             title.append(NSAttributedString(string: "\t--", attributes: base))
             return title
@@ -493,20 +497,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         if let tint = color(for: quote.direction) { numbers[.foregroundColor] = tint }
         let columns = "\t\(quote.price)\t\(TickerFormat.percent(quote.changePercent))\t\(TickerFormat.signedChange(quote.change))"
         title.append(NSAttributedString(string: columns, attributes: numbers))
-        if let summary = alertSummary(security) {
-            var dim = base
-            dim[.foregroundColor] = NSColor.secondaryLabelColor
-            title.append(NSAttributedString(string: "    " + summary, attributes: dim))
-        }
         return title
-    }
-
-    /// 到价提醒的简写，如「↑31.00 ↓29.00」；没设返回 nil。
-    private func alertSummary(_ security: Security) -> String? {
-        var parts: [String] = []
-        if let rise = security.alertRise { parts.append("↑" + TickerFormat.price(rise)) }
-        if let fall = security.alertFall { parts.append("↓" + TickerFormat.price(fall)) }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// 显示在菜单栏的票，左移、右移按菜单栏上的相邻位置算，跳过隐藏的，点一次就能看到变化；
@@ -553,6 +544,22 @@ final class StatusController: NSObject, NSMenuDelegate {
             submenu.addItem(.separator())
         }
         submenu.addItem(item("从自选中删除", #selector(removeSecurity(_:)), symbol: symbol))
+
+        // 到价提醒的价格和备注（买入计划）放在最下面，备注再长也不挪动上面各项的位置；自选行上只有铃铛标记。
+        if let summary = security.alertSummary {
+            let text = security.alertNote.map { summary + "\n" + $0 } ?? summary
+            let alertItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            alertItem.isEnabled = false
+            let view = MenuTextView(wrapWidth: 300)
+            view.text = NSAttributedString(string: text, attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor])
+            alertItem.view = view
+            submenu.addItem(.separator())
+            submenu.addItem(alertItem)
+        }
+
+        // 备注和普通项的文字左边对齐，同主菜单的市场概况。
+        let checked = submenu.items.contains { $0.state != .off }
+        for entry in submenu.items { (entry.view as? MenuTextView)?.checkColumn = checked }
         return submenu
     }
 
@@ -741,14 +748,18 @@ final class StatusController: NSObject, NSMenuDelegate {
 /// 所以放进自定义视图：不调淡，不高亮，点了也不收起菜单。
 /// 文字左边和普通菜单项的文字对齐：菜单有勾选列时留 24，没有时留 15（2026-12-09 在 macOS 15 上弹出菜单截图量的）。
 private final class MenuTextView: NSView {
-    private let label = NSTextField(labelWithString: "")
+    private let label: NSTextField
     private var leading: NSLayoutConstraint!
+    /// 超过这个宽度就换行，行高跟着字数变；nil 时只显示一行。
+    private let wrapWidth: CGFloat?
 
-    init() {
+    init(wrapWidth: CGFloat? = nil) {
+        self.wrapWidth = wrapWidth
+        label = wrapWidth == nil ? NSTextField(labelWithString: "") : NSTextField(wrappingLabelWithString: "")
         super.init(frame: NSRect(x: 0, y: 0, width: 200, height: 22))
         autoresizingMask = .width
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.lineBreakMode = .byClipping
+        if wrapWidth == nil { label.lineBreakMode = .byClipping }
         addSubview(label)
         leading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24)
         NSLayoutConstraint.activate([leading, label.centerYAnchor.constraint(equalTo: centerYAnchor)])
@@ -762,6 +773,8 @@ private final class MenuTextView: NSView {
         get { label.attributedStringValue }
         set {
             label.attributedStringValue = newValue
+            // 短的不撑到换行宽度；NSTextField 左右各留 2 点。
+            if let wrapWidth { label.preferredMaxLayoutWidth = min(wrapWidth, ceil(newValue.size().width) + 4) }
             fitWidth()
         }
     }
@@ -773,8 +786,10 @@ private final class MenuTextView: NSView {
         }
     }
 
-    /// 菜单按各项视图的宽度定宽，这一行的字要放得下。
+    /// 菜单按各项视图的宽度定宽，这一行的字要放得下；换行时上下各留 4 点。
     private func fitWidth() {
-        setFrameSize(NSSize(width: ceil(leading.constant + label.fittingSize.width + 14), height: frame.height))
+        let size = label.fittingSize
+        let height = wrapWidth == nil ? frame.height : ceil(size.height) + 8
+        setFrameSize(NSSize(width: ceil(leading.constant + size.width + 14), height: height))
     }
 }

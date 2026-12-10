@@ -40,7 +40,11 @@ enum BoardBadge {
 
     /// 接在下拉菜单行文字后面的标记，按行文字的字高居中。
     static func attachment(for symbol: String, font: NSFont) -> NSAttributedString? {
-        guard let image = image(for: symbol) else { return nil }
+        image(for: symbol).map { attachment($0, font: font) }
+    }
+
+    /// 同样大小的其他标记（如到价提醒的铃铛）也这样接在行文字后面。
+    static func attachment(_ image: NSImage, font: NSFont) -> NSAttributedString {
         let attachment = NSTextAttachment()
         attachment.image = image
         attachment.bounds = CGRect(x: 0, y: ((font.capHeight - side) / 2).rounded(), width: side, height: side)

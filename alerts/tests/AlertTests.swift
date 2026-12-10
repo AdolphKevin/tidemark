@@ -74,6 +74,17 @@ private let rule = RapidMoveRule(minutes: 5, percent: 2)
         #expect(PriceAlertCheck.problem(rise: nil, fall: nil, floor: nil, note: "   ", current: 30.06) == nil)
     }
 
+    /// 下拉菜单的二级菜单和自选管理窗口共用的简写：区间写成「↓下沿–上沿」，只剩跌破写「破」。
+    @Test func summary() {
+        func item(rise: Double? = nil, fall: Double? = nil, floor: Double? = nil) -> Security {
+            Security(symbol: "sz300017", name: "网宿科技", alertRise: rise, alertFall: fall, alertFloor: floor)
+        }
+        #expect(item(rise: 18.26, fall: 17.30, floor: 17.00).alertSummary == "↑18.26 ↓17.00–17.30")
+        #expect(item(rise: 18.26, fall: 17.30).alertSummary == "↑18.26 ↓17.30")
+        #expect(item(floor: 42.48).alertSummary == "破42.48")
+        #expect(item().alertSummary == nil)
+    }
+
     @Test func priceText() {
         #expect(TickerFormat.price(31) == "31.00")
         #expect(TickerFormat.price(4.063) == "4.063")

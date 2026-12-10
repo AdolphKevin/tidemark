@@ -28,6 +28,20 @@ public struct Security: Codable, Hashable, Sendable {
     }
 
     public var hasPriceAlert: Bool { alertRise != nil || alertFall != nil || alertFloor != nil }
+
+    /// 到价提醒的简写，如「↑18.26 ↓17.00–17.30」；进了区间、只剩跌破时是「破17.00」；没设返回 nil。
+    /// 下拉菜单里这只票的二级菜单和自选管理窗口共用。
+    public var alertSummary: String? {
+        var parts: [String] = []
+        if let rise = alertRise { parts.append("↑" + TickerFormat.price(rise)) }
+        switch (alertFall, alertFloor) {
+        case let (fall?, floor?): parts.append("↓" + TickerFormat.price(floor) + "–" + TickerFormat.price(fall))
+        case let (fall?, nil): parts.append("↓" + TickerFormat.price(fall))
+        case let (nil, floor?): parts.append("破" + TickerFormat.price(floor))
+        case (nil, nil): break
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
 }
 
 /// 潮痕和 tidemark-cli 共用的自选存放位置：偏好设置域里的 watchlist 一项。

@@ -316,7 +316,7 @@ struct WatchlistView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             priceText(item.symbol)
-            if let summary = alertSummary(item) {
+            if let summary = item.alertSummary {
                 Text(summary)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -365,19 +365,6 @@ struct WatchlistView: View {
             .font(.callout.monospacedDigit())
             .foregroundStyle(line.color.map { Color(nsColor: $0) } ?? .primary)
     }
-}
-
-/// 如「↑18.26 ↓17.00–17.30」；进了区间、只剩跌破时是「破17.00」。
-private func alertSummary(_ item: Security) -> String? {
-    var parts: [String] = []
-    if let rise = item.alertRise { parts.append("↑" + TickerFormat.price(rise)) }
-    switch (item.alertFall, item.alertFloor) {
-    case let (fall?, floor?): parts.append("↓" + TickerFormat.price(floor) + "–" + TickerFormat.price(fall))
-    case let (fall?, nil): parts.append("↓" + TickerFormat.price(fall))
-    case let (nil, floor?): parts.append("破" + TickerFormat.price(floor))
-    case (nil, nil): break
-    }
-    return parts.isEmpty ? nil : parts.joined(separator: " ")
 }
 
 /// 窗口底部的提醒设置：异动提醒（几分钟内涨跌超过多少，自己填）、提醒时出声、发测试提醒。
