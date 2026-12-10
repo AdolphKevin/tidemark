@@ -13,6 +13,13 @@ final class Settings {
 
     init() {
         migrateLegacyDefaults()
+        createInitialGroups()
+    }
+
+    /// 还没有自选分组时按代码建「指数」「自选」两组并存下来，之后新加的票不再按代码自动归组。
+    private func createInitialGroups() {
+        guard defaults.object(forKey: "watchlistGroups") == nil else { return }
+        storeGroups(.initial(for: watchlist))
     }
 
     /// 第一次以新名字启动、还没有任何设置时，把旧域里的自选和设置搬过来。旧域保留不删。
@@ -41,7 +48,28 @@ final class Settings {
         }
         set {
             defaults.set(try? JSONEncoder().encode(newValue), forKey: "watchlist")
+            // 从自选中删除的票跟着离开所有分组，免得以后重新加回来时又出现在原来的分组里。
+            let stored = storedGroups
+            let pruned = stored.pruned(to: newValue)
+            if pruned != stored { storeGroups(pruned) }
         }
+    }
+
+    /// 自选分组。读出来时已去掉不在自选里的票（tidemark-cli 只写 watchlist，不碰这一项）。
+    var watchlistGroups: WatchlistGroups {
+        get { storedGroups.pruned(to: watchlist) }
+        set { storeGroups(newValue.pruned(to: watchlist)) }
+    }
+
+    private var storedGroups: WatchlistGroups {
+        guard let data = defaults.data(forKey: "watchlistGroups"),
+              let groups = try? JSONDecoder().decode(WatchlistGroups.self, from: data)
+        else { return .initial(for: watchlist) }
+        return groups
+    }
+
+    private func storeGroups(_ groups: WatchlistGroups) {
+        defaults.set(try? JSONEncoder().encode(groups), forKey: "watchlistGroups")
     }
 
     var nameStyle: NameStyle {
@@ -131,6 +159,7 @@ final class Settings {
     /// 设置窗口里显示的那几项的当前值。
     var preferences: Preferences {
         Preferences(nameStyle: nameStyle, colorStyle: colorStyle, refreshSeconds: refreshSeconds,
-                    hideQuotes: hideQuotes, hotKey: hotKey, menuHotKey: menuHotKey, appIcon: appIcon)
+                    hideQuotes: hideQuotes, hotKey: hotKey, menuHotKey: menuHotKey, appIcon: appIcon,
+                    rapidEnabled: rapidEnabled, rapid: rapidSettings, alertSound: alertSound)
     }
 }

@@ -212,29 +212,20 @@ func beijing(_ text: String) -> Date {
         #expect(list.shiftedInMenuBar("nope", by: 1) == list)
     }
 
-    // 需求（2026-12-09）：下拉菜单把指数和个股分组，上移、下移只和同组的票换位置。
-    @Test func shiftStaysInsideGroup() {
-        let moved = list.shiftedInGroup("sz399006", by: -1)
-        #expect(moved.map(\.name) == ["上证指数", "创业板指", "深证成指", "兴森科技", "莲花控股", "网宿科技"])
-        let stock = list.shiftedInGroup("sh600186", by: -1)
-        #expect(stock.map(\.name) == ["上证指数", "深证成指", "创业板指", "莲花控股", "兴森科技", "网宿科技"])
-        // 组的头尾不跨到另一组。
-        #expect(list.shiftedInGroup("sz002436", by: -1) == list)
-        #expect(list.shiftedInGroup("sz399006", by: 1) == list)
-        #expect(list.shiftedInGroup("sz300017", by: 1) == list)
+    // 下拉菜单「未分组」一节里的上移、下移只和这一节里的票换位置。
+    @Test func shiftAmongSectionMembers() {
+        let members: Set<String> = ["sz399001", "sh600186", "sz300017"]
+        #expect(list.shifted("sh600186", by: -1, among: members).map(\.name)
+                == ["上证指数", "莲花控股", "创业板指", "兴森科技", "深证成指", "网宿科技"])
+        #expect(list.shifted("sz399001", by: -1, among: members) == list)
+        #expect(list.shifted("sz300017", by: 1, among: members) == list)
+        #expect(list.shifted("sh000001", by: 1, among: members) == list)
     }
 
-    @Test func shiftSkipsOtherGroupInMixedList() {
-        let mixed = [Security(symbol: "sh000001", name: "上证指数"), Security(symbol: "sz002436", name: "兴森科技"),
-                     Security(symbol: "tdx880003", name: "平均股价")]
-        #expect(mixed.shiftedInGroup("tdx880003", by: -1).map(\.symbol) == ["tdx880003", "sz002436", "sh000001"])
-        #expect(mixed.isFirstInGroup("sz002436"))
-        #expect(!mixed.isFirstInGroup("tdx880003"))
-    }
-
+    // 需求（用户 2026-12-10）：添加自选后默认显示在下拉菜单。
     @Test func addedSecurityIsNotShownInMenuBar() {
         let added = list.adding(SearchResult(symbol: "sh600519", name: "贵州茅台", kind: "股票"))
-        #expect(added.last == Security(symbol: "sh600519", name: "贵州茅台", showInMenuBar: false))
+        #expect(added.last == Security(symbol: "sh600519", name: "贵州茅台", showInMenuBar: false, showInMenu: true))
         #expect(menuBar(added) == menuBar(list))
         #expect(added.count == list.count + 1)
     }
@@ -293,5 +284,145 @@ func beijing(_ text: String) -> Date {
     ])
     func nextRefresh(now: String, expected: String) {
         #expect(MarketClock.nextRefresh(after: beijing(now), interval: 3) == beijing(expected))
+    }
+}
+
+
+// 需求（用户 2026-12-10）：自选分组。分组放在自选管理窗口顶上，一只票可以同时在几个分组里；
+// 是否显示在下拉菜单按每只票勾选，像「菜单栏」一样，下拉菜单仍按分组分节。
+@Suite struct WatchlistGrouping {
+    let list = [
+        Security(symbol: "tdx880003", name: "平均股价", showInMenuBar: true),
+        Security(symbol: "sh000001", name: "上证指数", showInMenuBar: true),
+        Security(symbol: "sz002436", name: "兴森科技", showInMenuBar: true),
+        Security(symbol: "sh600186", name: "莲花控股", showInMenuBar: false),
+        Security(symbol: "sz300017", name: "网宿科技", showInMenuBar: false),
+    ]
+
+    func names(_ groups: WatchlistGroups) -> [String] { groups.groups.map(\.name) }
+
+    func members(_ groups: WatchlistGroups, _ id: String) -> [String] { groups.group(id)?.symbols ?? [] }
+
+    func sections(_ groups: WatchlistGroups, _ securities: [Security]? = nil) -> [[String]] {
+        groups.menuSections(securities ?? list).map { [$0.title] + $0.members.map(\.name) }
+    }
+
+    func hiding(_ symbols: Set<String>) -> [Security] {
+        list.map { var security = $0; if symbols.contains(security.symbol) { security.showInMenu = false }; return security }
+    }
+
+    // 第一次有分组时按代码分出「指数」「自选」，下拉菜单和以前按代码分两节时一样。
+    @Test func initialGroupsKeepTheOldMenu() {
+        let groups = WatchlistGroups.initial(for: list)
+        #expect(names(groups) == ["指数", "自选"])
+        #expect(sections(groups) == [["指数", "平均股价", "上证指数"], ["自选", "兴森科技", "莲花控股", "网宿科技"]])
+    }
+
+    @Test func initialGroupsExistEvenWhenEmpty() {
+        let groups = WatchlistGroups.initial(for: [])
+        #expect(names(groups) == ["指数", "自选"])
+        #expect(groups.menuSections([]).isEmpty)
+    }
+
+    // 改版前存的自选没有 showInMenu，读出来显示在下拉菜单。
+    @Test func oldSavedSecurityIsShownInMenu() throws {
+        let json = #"[{"symbol":"sh600186","name":"莲花控股","showInMenuBar":false,"alertFall":9.2}]"#
+        let decoded = try JSONDecoder().decode([Security].self, from: Data(json.utf8))
+        #expect(decoded == [Security(symbol: "sh600186", name: "莲花控股", showInMenuBar: false, showInMenu: true, alertFall: 9.2)])
+        let hidden = Security(symbol: "sh600186", name: "莲花控股", showInMenuBar: false, showInMenu: false)
+        #expect(try JSONDecoder().decode(Security.self, from: JSONEncoder().encode(hidden)) == hidden)
+    }
+
+    @Test func oneSecurityInSeveralGroups() {
+        let groups = WatchlistGroups()
+            .creating("持仓", id: "hold", symbols: ["sh600186"])
+            .creating("观察", id: "watch")
+            .adding(["sz300017", "sh600186", "sz300017"], to: "watch")
+        #expect(members(groups, "hold") == ["sh600186"])
+        #expect(members(groups, "watch") == ["sz300017", "sh600186"])
+        #expect(sections(groups).prefix(2) == [["持仓", "莲花控股"], ["观察", "网宿科技", "莲花控股"]])
+        // 从一个分组移出，另一个分组不受影响。
+        let removed = groups.removing(["sh600186"], from: "watch")
+        #expect(members(removed, "watch") == ["sz300017"])
+        #expect(members(removed, "hold") == ["sh600186"])
+    }
+
+    // 下拉菜单只出勾选了「下拉菜单」的票，按分组分节；不在任何分组的放最后的「未分组」；没有票的节不出。
+    @Test func menuShowsOnlyChosenSecurities() {
+        let groups = WatchlistGroups()
+            .creating("持仓", id: "hold", symbols: ["sh600186", "sz300017"])
+            .creating("观察", id: "watch", symbols: ["sz300017"])
+            .creating("空", id: "empty")
+        #expect(sections(groups) == [["持仓", "莲花控股", "网宿科技"], ["观察", "网宿科技"],
+                                     ["未分组", "平均股价", "上证指数", "兴森科技"]])
+        #expect(groups.menuSections(list).last?.groupID == nil)
+        #expect(sections(groups, hiding(["sz300017", "tdx880003", "sh000001", "sz002436"])) == [["持仓", "莲花控股"]])
+        #expect(groups.menuSections(hiding(Set(list.map(\.symbol)))).isEmpty)
+    }
+
+    @Test func groupNames() {
+        let groups = WatchlistGroups().creating("持仓", id: "hold")
+        #expect(groups.nameProblem("  ") != nil)
+        #expect(groups.nameProblem("全部") != nil)
+        #expect(groups.nameProblem("未分组") != nil)
+        #expect(groups.nameProblem("持仓") != nil)
+        #expect(groups.nameProblem("持仓", excluding: "hold") == nil)
+        #expect(groups.nameProblem("观察") == nil)
+        // 名字不能用时不建、不改；能用的去掉首尾空白。
+        #expect(groups.creating("持仓") == groups)
+        #expect(names(groups.creating(" 观察 ")) == ["持仓", "观察"])
+        #expect(names(groups.renaming("hold", to: " 重仓 ")) == ["重仓"])
+        #expect(groups.creating("观察", id: "watch").renaming("hold", to: "观察") == groups.creating("观察", id: "watch"))
+    }
+
+    @Test func reorderGroupsAndDelete() {
+        let groups = WatchlistGroups()
+            .creating("持仓", id: "hold", symbols: ["sh600186"])
+            .creating("观察", id: "watch", symbols: ["sh600186"])
+        #expect(names(groups.shiftingGroup("watch", by: -1)) == ["观察", "持仓"])
+        #expect(groups.shiftingGroup("hold", by: -1) == groups)
+        #expect(groups.shiftingGroup("watch", by: 1) == groups)
+        // 删除分组不动别的分组里的票。
+        let deleted = groups.deleting("hold")
+        #expect(names(deleted) == ["观察"])
+        #expect(members(deleted, "watch") == ["sh600186"])
+    }
+
+    @Test func orderInsideGroupIsItsOwn() {
+        let groups = WatchlistGroups().creating("观察", id: "watch", symbols: ["sz300017", "sh600186", "sz002436"])
+        // 同 SwiftUI 列表 onMove：把第一只拖到最后。
+        #expect(members(groups.moving(in: "watch", from: [0], to: 3), "watch") == ["sh600186", "sz002436", "sz300017"])
+        #expect(members(groups.moving(in: "watch", from: [2], to: 0), "watch") == ["sz002436", "sz300017", "sh600186"])
+        #expect(members(groups.shifting("sh600186", in: "watch", by: 1), "watch") == ["sz300017", "sz002436", "sh600186"])
+        #expect(groups.shifting("sz300017", in: "watch", by: -1) == groups)
+        #expect(members(groups.movingToFront("sz002436", in: "watch"), "watch") == ["sz002436", "sz300017", "sh600186"])
+        #expect(groups.movingToFront("sz300017", in: "watch") == groups)
+        // 组内顺序和自选列表（菜单栏）的顺序无关。
+        #expect(sections(groups).first == ["观察", "网宿科技", "莲花控股", "兴森科技"])
+    }
+
+    // 下拉菜单里上移、下移跳过这一节不显示的票，每次移动在菜单里都看得到。
+    @Test func shiftInGroupSkipsHiddenSecurities() {
+        let groups = WatchlistGroups().creating("观察", id: "watch", symbols: ["sz300017", "sh600186", "sz002436"])
+        let shown: Set<String> = ["sz300017", "sz002436"]
+        #expect(members(groups.shifting("sz002436", in: "watch", by: -1, among: shown), "watch")
+                == ["sz002436", "sh600186", "sz300017"])
+        #expect(groups.shifting("sz300017", in: "watch", by: -1, among: shown) == groups)
+        #expect(groups.shifting("sz002436", in: "watch", by: 1, among: shown) == groups)
+    }
+
+    // 从自选中删除的票跟着离开所有分组。
+    @Test func prunedDropsDeletedAndDuplicateSymbols() {
+        var groups = WatchlistGroups().creating("观察", id: "watch")
+        groups.groups[0].symbols = ["sz300017", "sh600519", "sz300017", "sh600186"]
+        #expect(members(groups.pruned(to: list), "watch") == ["sz300017", "sh600186"])
+    }
+
+    @Test func listMoveFollowsOnMoveConvention() {
+        let symbols = ["a", "b", "c", "d"]
+        #expect(symbols.moving(from: [0], to: 2) == ["b", "a", "c", "d"])
+        #expect(symbols.moving(from: [3], to: 1) == ["a", "d", "b", "c"])
+        #expect(symbols.moving(from: [0, 2], to: 4) == ["b", "d", "a", "c"])
+        #expect(symbols.moving(from: [1], to: 1) == symbols)
     }
 }

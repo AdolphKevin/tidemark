@@ -14,6 +14,9 @@ struct Preferences: Equatable {
     var hotKey: Shortcut?
     var menuHotKey: Shortcut?
     var appIcon: AppIconStyle
+    var rapidEnabled: Bool
+    var rapid: RapidMoveRule
+    var alertSound: Bool
 }
 
 /// 设置窗口读写设置的入口，由 StatusController 提供：保存后菜单栏、刷新定时和全局快捷键立即跟着变。
@@ -26,6 +29,9 @@ struct PreferencesAccess {
     let menuHotKeyProblem: () -> String?
     /// 录快捷键期间暂停全局快捷键（true），录完恢复（false）。
     let suspendHotKeys: (Bool) -> Void
+    /// 系统设置里关掉了潮痕的通知。
+    let notificationsDenied: () -> Bool
+    let sendTestAlert: () -> Void
 }
 
 /// 设置窗口里录的是哪个快捷键。
@@ -86,6 +92,7 @@ final class SettingsModel: ObservableObject {
     private var keyMonitor: Any?
     @Published private(set) var loginItem = LoginItem.state
     @Published private(set) var loginItemProblem: String?
+    @Published private(set) var notificationsDenied = false
 
     private let access: PreferencesAccess
 
@@ -94,6 +101,7 @@ final class SettingsModel: ObservableObject {
         prefs = access.load()
         hotKeyProblem = access.hotKeyProblem()
         menuHotKeyProblem = access.menuHotKeyProblem()
+        notificationsDenied = access.notificationsDenied()
     }
 
     /// 设置在窗口外变了（按全局快捷键隐藏或显示行情、在系统设置里改了登录项）后，重新读一遍。
@@ -102,6 +110,11 @@ final class SettingsModel: ObservableObject {
         hotKeyProblem = access.hotKeyProblem()
         menuHotKeyProblem = access.menuHotKeyProblem()
         loginItem = LoginItem.state
+        notificationsDenied = access.notificationsDenied()
+    }
+
+    func sendTestAlert() {
+        access.sendTestAlert()
     }
 
     func update(_ change: (inout Preferences) -> Void) {
@@ -188,8 +201,36 @@ final class SettingsModel: ObservableObject {
 
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
+    /// 表单内容的高度，量出来再定窗口高度：滚动视图自己不报内容的高度，不量的话窗口会缩成只剩标题栏。
+    @State private var formHeight: CGFloat = 600
 
     var body: some View {
+        // 窗口按表单的高度；屏幕放不下（加了提醒一节后约 990 点高，13 寸屏幕放不下）时收到屏幕高度，表单在里面滚动。
+        ScrollView {
+            form
+                .fixedSize(horizontal: false, vertical: true)
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: FormHeightKey.self, value: proxy.size.height)
+                })
+        }
+        .onPreferenceChange(FormHeightKey.self) { formHeight = $0 }
+        .frame(width: 480, height: min(formHeight, Self.maxHeight))
+        // 录快捷键时切到别的窗口或关掉窗口，就不录了，免得全局快捷键一直停着。
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            model.stopRecording()
+        }
+        // 从系统设置切回来时，登录项可能已经在那边改过。
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.reload()
+        }
+    }
+
+    /// 屏幕可用高度减去标题栏。
+    private static var maxHeight: CGFloat {
+        ((NSScreen.main?.visibleFrame.height) ?? 800) - 40
+    }
+
+    private var form: some View {
         Form {
             Section("菜单栏") {
                 Picker("名称显示", selection: binding(\.nameStyle)) {
@@ -238,6 +279,29 @@ struct SettingsView: View {
                             note: "在任何程序里按下都能展开下拉菜单，菜单开着时再按一次收起", problem: model.menuHotKeyProblem)
             }
 
+            Section {
+                RapidAlertRows(model: model)
+                Toggle("提醒时播放声音", isOn: binding(\.alertSound))
+                if model.notificationsDenied {
+                    LabeledContent {
+                        Button("去系统设置开启") { Notifier.openNotificationSettings() }
+                    } label: {
+                        Text("通知权限已关闭，提醒弹不出来")
+                            .foregroundStyle(.red)
+                    }
+                } else {
+                    LabeledContent("确认通知能正常弹出") {
+                        Button("发送测试提醒") { model.sendTestAlert() }
+                    }
+                }
+            } header: {
+                Text("提醒")
+            } footer: {
+                Text("每只票的到价提醒在「自选管理」里点铃铛设置。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("启动") {
                 Toggle("开机自动启动", isOn: Binding(
                     get: { model.loginItem != .off },
@@ -260,20 +324,78 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 480)
-        .fixedSize(horizontal: false, vertical: true)
-        // 录快捷键时切到别的窗口或关掉窗口，就不录了，免得全局快捷键一直停着。
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-            model.stopRecording()
-        }
-        // 从系统设置切回来时，登录项可能已经在那边改过。
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            model.reload()
-        }
     }
 
     private func binding<Value>(_ keyPath: WritableKeyPath<Preferences, Value>) -> Binding<Value> {
         Binding(get: { model.prefs[keyPath: keyPath] },
                 set: { value in model.update { $0[keyPath: keyPath] = value } })
+    }
+}
+
+private struct FormHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// 异动提醒：开关，以及几分钟内涨跌超过多少（自己填）。填了就存，超出范围的收进范围，填错的恢复原值。
+struct RapidAlertRows: View {
+    @ObservedObject var model: SettingsModel
+    @State private var minutesText = ""
+    @State private var percentText = ""
+    @FocusState private var focus: Field?
+
+    private enum Field { case minutes, percent }
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { model.prefs.rapidEnabled },
+                             set: { on in model.update { $0.rapidEnabled = on } })) {
+            Text("异动提醒")
+            Text("按行情时间算：现价比这几分钟内的最低价涨了、或比最高价跌了这么多就提醒，"
+                 + "同一只票同一方向 \(Int(AlertMonitor.rapidCooldown / 60)) 分钟内只提醒一次")
+        }
+        LabeledContent {
+            HStack(spacing: 6) {
+                TextField("", text: $minutesText)
+                    .labelsHidden()
+                    .frame(width: 44)
+                    .multilineTextAlignment(.trailing)
+                    .focused($focus, equals: .minutes)
+                    .onSubmit(showSavedValues)
+                Text("分钟内涨跌超过")
+                TextField("", text: $percentText)
+                    .labelsHidden()
+                    .frame(width: 52)
+                    .multilineTextAlignment(.trailing)
+                    .focused($focus, equals: .percent)
+                    .onSubmit(showSavedValues)
+                Text("%")
+            }
+            .textFieldStyle(.roundedBorder)
+        } label: {
+            Text("异动幅度")
+            Text("分钟可填 1–30，幅度可填 0.1–20")
+        }
+        .disabled(!model.prefs.rapidEnabled)
+        .onAppear(perform: showSavedValues)
+        .onDisappear(perform: showSavedValues)
+        .onChange(of: focus) { _ in showSavedValues() }
+        .onChange(of: minutesText) { text in
+            guard let minutes = RapidMoveRule.parseMinutes(text) else { return }
+            model.update { $0.rapid = RapidMoveRule.clamped(minutes: minutes, percent: $0.rapid.percent) }
+        }
+        .onChange(of: percentText) { text in
+            guard let percent = RapidMoveRule.parsePercent(text) else { return }
+            model.update { $0.rapid = RapidMoveRule.clamped(minutes: $0.rapid.minutes, percent: percent) }
+        }
+        .onChange(of: model.prefs.rapid) { _ in
+            if focus == nil { showSavedValues() }
+        }
+    }
+
+    /// 输入框改成实际保存的值：超出范围的显示收进范围后的数，填错的恢复成原来的数。
+    private func showSavedValues() {
+        minutesText = String(model.prefs.rapid.minutes)
+        percentText = model.prefs.rapid.percentText
     }
 }
 

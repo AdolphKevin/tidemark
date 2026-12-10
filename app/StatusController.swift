@@ -23,7 +23,8 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var headerItem = NSMenuItem()
     private var breadthItem = NSMenuItem()
     private var turnoverItem = NSMenuItem()
-    private var rowItems: [String: NSMenuItem] = [:]
+    /// 一只票可能在下拉菜单的几节里各有一行。
+    private var rowItems: [String: [NSMenuItem]] = [:]
     private var watchlistWindow: WatchlistWindowController?
     private var settingsWindow: SettingsWindowController?
     private var hotKey: GlobalHotKey?
@@ -61,7 +62,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
-        notifier.onStatusChange = { [weak self] in self?.watchlistWindow?.model.reloadAlerts() }
+        notifier.onStatusChange = { [weak self] in self?.settingsWindow?.model.reload() }
         notifier.setUp()
         DockPresence.icon = settings.appIcon
         registerHotKey()
@@ -322,31 +323,29 @@ final class StatusController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let list = settings.watchlist
-        if list.isEmpty {
-            let empty = NSMenuItem(title: "自选列表是空的，点「自选管理…」添加", action: nil, keyEquivalent: "")
+        let sections = settings.watchlistGroups.menuSections(list)
+        if list.isEmpty || sections.isEmpty {
+            let title = list.isEmpty ? "自选列表是空的，点「自选管理…」添加" : "没有显示在下拉菜单的票，在「自选管理…」里勾选「下拉菜单」"
+            let empty = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             empty.isEnabled = false
             menu.addItem(empty)
         }
-        // 指数在上、自选在下，组内按自选列表的顺序。
-        var firstGroup = true
-        for group in WatchGroup.allCases {
-            let members = list.filter { WatchGroup(symbol: $0.symbol) == group }
-            guard !members.isEmpty else { continue }
-            if !firstGroup { menu.addItem(.separator()) }
-            firstGroup = false
-            menu.addItem(sectionHeader(group.title))
-            for security in members {
+        // 按自选管理窗口顶上分组的顺序，每组只出勾选了「下拉菜单」的票；不在任何分组的放在最后的「未分组」。
+        for (index, section) in sections.enumerated() {
+            if index > 0 { menu.addItem(.separator()) }
+            menu.addItem(sectionHeader(section.title))
+            for security in section.members {
                 let row = NSMenuItem(title: security.name, action: nil, keyEquivalent: "")
                 row.attributedTitle = rowTitle(for: security)
                 row.state = security.showInMenuBar ? .on : .off
-                row.submenu = rowSubmenu(for: security)
-                rowItems[security.symbol] = row
+                row.submenu = rowSubmenu(for: security, in: section)
+                rowItems[security.symbol, default: []].append(row)
                 menu.addItem(row)
             }
         }
 
         menu.addItem(.separator())
-        menu.addItem(item("自选管理…（添加、排序、提醒）", #selector(showWatchlistWindow), key: "n"))
+        menu.addItem(item("自选管理…（添加、分组、排序、提醒）", #selector(showWatchlistWindow), key: "n"))
         if let running = structures.batch {
             let progress = NSMenuItem(title: "正在重算结构 \(running.done)/\(running.total)…", action: nil, keyEquivalent: "")
             progress.isEnabled = false
@@ -396,7 +395,8 @@ final class StatusController: NSObject, NSMenuDelegate {
         (breadthItem.view as? MenuTextView)?.text = breadthTitle()
         (turnoverItem.view as? MenuTextView)?.text = turnoverTitle()
         for security in settings.watchlist {
-            rowItems[security.symbol]?.attributedTitle = rowTitle(for: security)
+            let title = rowTitle(for: security)
+            rowItems[security.symbol]?.forEach { $0.attributedTitle = title }
         }
     }
 
@@ -501,11 +501,12 @@ final class StatusController: NSObject, NSMenuDelegate {
     }
 
     /// 显示在菜单栏的票，左移、右移按菜单栏上的相邻位置算，跳过隐藏的，点一次就能看到变化；
-    /// 不在菜单栏的票，上移、下移在下拉菜单的同一组里算，跳过另一组的。
-    private func rowSubmenu(for security: Security) -> NSMenu {
+    /// 不在菜单栏的票，上移、下移在下拉菜单的这一节里算：分组按组内顺序，「未分组」按自选列表的顺序，都跳过这一节里没有的票。
+    private func rowSubmenu(for security: Security, in section: MenuSection) -> NSMenu {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
         let symbol = security.symbol
+        let row = MenuRow(symbol: symbol, groupID: section.groupID, members: Set(section.members.map(\.symbol)))
         let list = settings.watchlist
 
         if StructureCenter.supports(symbol) {
@@ -518,22 +519,25 @@ final class StatusController: NSObject, NSMenuDelegate {
         submenu.addItem(toggle)
         submenu.addItem(.separator())
 
-        let top = item(security.showInMenuBar ? "移到菜单栏最左" : "移到最前", #selector(moveToFront(_:)), symbol: symbol)
-        top.isEnabled = security.showInMenuBar ? list.first?.symbol != symbol : !list.isFirstInGroup(symbol)
-        submenu.addItem(top)
         if security.showInMenuBar {
-            let left = item("在菜单栏左移", #selector(shiftLeftInMenuBar(_:)), symbol: symbol)
+            let top = item("移到菜单栏最左", #selector(moveToFront(_:)), row: row)
+            top.isEnabled = list.first?.symbol != symbol
+            submenu.addItem(top)
+            let left = item("在菜单栏左移", #selector(shiftLeftInMenuBar(_:)), row: row)
             left.isEnabled = list.shiftedInMenuBar(symbol, by: -1) != list
             submenu.addItem(left)
-            let right = item("在菜单栏右移", #selector(shiftRightInMenuBar(_:)), symbol: symbol)
+            let right = item("在菜单栏右移", #selector(shiftRightInMenuBar(_:)), row: row)
             right.isEnabled = list.shiftedInMenuBar(symbol, by: 1) != list
             submenu.addItem(right)
         } else {
-            let up = item("上移", #selector(moveUp(_:)), symbol: symbol)
-            up.isEnabled = list.shiftedInGroup(symbol, by: -1) != list
+            let top = item("移到最前", #selector(moveToFront(_:)), row: row)
+            top.isEnabled = section.members.first?.symbol != symbol
+            submenu.addItem(top)
+            let up = item("上移", #selector(moveUp(_:)), row: row)
+            up.isEnabled = section.members.first?.symbol != symbol
             submenu.addItem(up)
-            let down = item("下移", #selector(moveDown(_:)), symbol: symbol)
-            down.isEnabled = list.shiftedInGroup(symbol, by: 1) != list
+            let down = item("下移", #selector(moveDown(_:)), row: row)
+            down.isEnabled = section.members.last?.symbol != symbol
             submenu.addItem(down)
         }
         submenu.addItem(.separator())
@@ -570,27 +574,29 @@ final class StatusController: NSObject, NSMenuDelegate {
         return item
     }
 
+    /// 排序用的菜单项要知道是从哪一节点开的：同一只票可能在几个分组里。
+    private func item(_ title: String, _ action: Selector, row: MenuRow) -> NSMenuItem {
+        let item = item(title, action)
+        item.representedObject = row
+        return item
+    }
+
     // MARK: - 操作
 
     @objc private func showWatchlistWindow() {
         if watchlistWindow == nil {
-            let alerts = AlertSettingsAccess(
-                load: { [weak self] in self?.alertPreferences() ?? .standard },
-                save: { [weak self] prefs in self?.saveAlertPreferences(prefs) },
-                notificationsDenied: { [weak self] in self?.notifier.isDenied ?? false },
-                sendTest: { [weak self] in self?.sendTestAlert() })
-            let model = WatchlistModel(
-                service: service,
+            let access = WatchlistAccess(
                 load: { [weak self] in self?.settings.watchlist ?? [] },
+                loadGroups: { [weak self] in self?.settings.watchlistGroups ?? WatchlistGroups() },
                 quote: { [weak self] symbol in self?.quotes[symbol] },
                 tint: { [weak self] direction in self?.color(for: direction) },
                 save: { [weak self] list, refetch in self?.saveWatchlist(list, refetch: refetch) },
-                alerts: alerts,
+                saveGroups: { [weak self] groups in self?.saveGroups(groups) },
                 recompute: { [weak self] symbols in self?.recomputeStructures(symbols) },
-                canRecompute: { StructureCenter.supports($0) })
-            watchlistWindow = WatchlistWindowController(model: model)
+                canRecompute: { StructureCenter.supports($0) },
+                openStructure: { [weak self] symbol in self?.openStructure(symbol) })
+            watchlistWindow = WatchlistWindowController(model: WatchlistModel(service: service, access: access))
         }
-        notifier.refreshStatus()
         watchlistWindow?.present()
     }
 
@@ -602,9 +608,12 @@ final class StatusController: NSObject, NSMenuDelegate {
                 save: { [weak self] prefs in self?.savePreferences(prefs) },
                 hotKeyProblem: { [weak self] in self?.hotKeyProblem },
                 menuHotKeyProblem: { [weak self] in self?.menuHotKeyProblem },
-                suspendHotKeys: { [weak self] suspended in self?.suspendHotKeys(suspended) })
+                suspendHotKeys: { [weak self] suspended in self?.suspendHotKeys(suspended) },
+                notificationsDenied: { [weak self] in self?.notifier.isDenied ?? false },
+                sendTestAlert: { [weak self] in self?.sendTestAlert() })
             settingsWindow = SettingsWindowController(model: SettingsModel(access: access))
         }
+        notifier.refreshStatus()
         settingsWindow?.present()
     }
 
@@ -618,6 +627,9 @@ final class StatusController: NSObject, NSMenuDelegate {
         settings.hotKey = new.hotKey
         settings.menuHotKey = new.menuHotKey
         settings.appIcon = new.appIcon
+        settings.rapidEnabled = new.rapidEnabled
+        settings.rapidSettings = new.rapid
+        settings.alertSound = new.alertSound
         if new.hotKey != old.hotKey { registerHotKey() }
         if new.menuHotKey != old.menuHotKey { registerMenuHotKey() }
         if new.appIcon != old.appIcon { DockPresence.icon = new.appIcon }
@@ -626,16 +638,6 @@ final class StatusController: NSObject, NSMenuDelegate {
         if new.colorStyle != old.colorStyle { watchlistWindow?.model.quotesChanged() }
         if old.hideQuotes, !new.hideQuotes { releaseHeldAlerts() }
         if new.refreshSeconds != old.refreshSeconds { refresh() }
-    }
-
-    private func alertPreferences() -> AlertPreferences {
-        AlertPreferences(rapidEnabled: settings.rapidEnabled, rapid: settings.rapidSettings, sound: settings.alertSound)
-    }
-
-    private func saveAlertPreferences(_ prefs: AlertPreferences) {
-        settings.rapidEnabled = prefs.rapidEnabled
-        settings.rapidSettings = prefs.rapid
-        settings.alertSound = prefs.sound
     }
 
     private func sendTestAlert() {
@@ -656,10 +658,22 @@ final class StatusController: NSObject, NSMenuDelegate {
         structures.enqueue(added)
     }
 
+    /// 自选管理窗口里改了分组：保存并重画下拉菜单。
+    private func saveGroups(_ groups: WatchlistGroups) {
+        settings.watchlistGroups = groups
+        rebuildMenu()
+    }
+
     // MARK: - 结构
 
     @objc private func showStructure(_ sender: NSMenuItem) {
-        guard let symbol = sender.representedObject as? String,
+        guard let symbol = sender.representedObject as? String else { return }
+        openStructure(symbol)
+    }
+
+    /// 打开一只票的结构窗口，已经开着的拿到前面。下拉菜单的「查看结构」和自选管理窗口里双击都走这里。
+    private func openStructure(_ symbol: String) {
+        guard StructureCenter.supports(symbol),
               let security = settings.watchlist.first(where: { $0.symbol == symbol })
         else { return }
         if let open = structureWindows[symbol] {
@@ -694,18 +708,46 @@ final class StatusController: NSObject, NSMenuDelegate {
         watchlistChanged(refetch: false)
     }
 
-    @objc private func moveToFront(_ sender: NSMenuItem) { reorder(sender) { $0.movedToFront($1) } }
     @objc private func shiftLeftInMenuBar(_ sender: NSMenuItem) { reorder(sender) { $0.shiftedInMenuBar($1, by: -1) } }
     @objc private func shiftRightInMenuBar(_ sender: NSMenuItem) { reorder(sender) { $0.shiftedInMenuBar($1, by: 1) } }
-    @objc private func moveUp(_ sender: NSMenuItem) { reorder(sender) { $0.shiftedInGroup($1, by: -1) } }
-    @objc private func moveDown(_ sender: NSMenuItem) { reorder(sender) { $0.shiftedInGroup($1, by: 1) } }
+
+    /// 显示在菜单栏的票移到菜单栏最左（自选列表最前）；不在菜单栏的移到这一节的最前。
+    @objc private func moveToFront(_ sender: NSMenuItem) {
+        guard let row = sender.representedObject as? MenuRow else { return }
+        let shown = settings.watchlist.first { $0.symbol == row.symbol }?.showInMenuBar ?? false
+        if let id = row.groupID, !shown {
+            regroup { $0.movingToFront(row.symbol, in: id) }
+        } else {
+            reorder(sender) { $0.movedToFront($1) }
+        }
+    }
+
+    @objc private func moveUp(_ sender: NSMenuItem) { shiftInSection(sender, by: -1) }
+    @objc private func moveDown(_ sender: NSMenuItem) { shiftInSection(sender, by: 1) }
+
+    private func shiftInSection(_ sender: NSMenuItem, by offset: Int) {
+        guard let row = sender.representedObject as? MenuRow else { return }
+        if let id = row.groupID {
+            regroup { $0.shifting(row.symbol, in: id, by: offset, among: row.members) }
+        } else {
+            reorder(sender) { $0.shifted($1, by: offset, among: row.members) }
+        }
+    }
 
     private func reorder(_ sender: NSMenuItem, _ change: ([Security], String) -> [Security]) {
-        guard let symbol = sender.representedObject as? String else { return }
+        guard let symbol = (sender.representedObject as? MenuRow)?.symbol ?? sender.representedObject as? String else { return }
         let list = settings.watchlist
         let reordered = change(list, symbol)
         guard reordered != list else { return }
         settings.watchlist = reordered
+        watchlistChanged(refetch: false)
+    }
+
+    private func regroup(_ change: (WatchlistGroups) -> WatchlistGroups) {
+        let groups = settings.watchlistGroups
+        let changed = change(groups)
+        guard changed != groups else { return }
+        settings.watchlistGroups = changed
         watchlistChanged(refetch: false)
     }
 
@@ -742,6 +784,13 @@ final class StatusController: NSObject, NSMenuDelegate {
         watchlistWindow?.model.reload()
         if refetch { refresh() }
     }
+}
+
+/// 下拉菜单里一只票的一行是从哪一节点开的：groupID 为 nil 是「未分组」；members 是这一节显示的票。
+private struct MenuRow {
+    let symbol: String
+    let groupID: String?
+    let members: Set<String>
 }
 
 /// 下拉菜单里只用来看的一行字。停用的菜单项系统会整行调淡，标题里写明文字颜色也一样（用户 2026-12-09 指出市场概况看不清），

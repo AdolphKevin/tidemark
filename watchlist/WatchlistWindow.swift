@@ -2,25 +2,37 @@ import AppKit
 import TidemarkCore
 import SwiftUI
 
-/// 提醒相关的设置：异动提醒开关和规则、提醒时是否出声。
-struct AlertPreferences: Equatable {
-    var rapidEnabled: Bool
-    var rapid: RapidMoveRule
-    var sound: Bool
-
-    static let standard = AlertPreferences(rapidEnabled: true, rapid: .defaultRule, sound: false)
+/// 自选管理窗口读写自选和分组、打开结构窗口的入口，由 StatusController 提供；保存后菜单栏和下拉菜单立即刷新。
+struct WatchlistAccess {
+    let load: () -> [Security]
+    let loadGroups: () -> WatchlistGroups
+    let quote: (String) -> Quote?
+    let tint: (Direction) -> NSColor?
+    let save: (_ list: [Security], _ refetch: Bool) -> Void
+    let saveGroups: (WatchlistGroups) -> Void
+    let recompute: (Set<String>) -> Void
+    let canRecompute: (String) -> Bool
+    let openStructure: (String) -> Void
 }
 
-/// 自选管理窗口读写提醒设置、发测试提醒的入口，由 StatusController 提供。
-struct AlertSettingsAccess {
-    let load: () -> AlertPreferences
-    let save: (AlertPreferences) -> Void
-    let notificationsDenied: () -> Bool
-    let sendTest: () -> Void
+/// 窗口顶上的一个标签：「全部」或一个分组。
+enum WatchlistTab: Hashable {
+    case all
+    case group(String)
+
+    var groupID: String? {
+        if case .group(let id) = self { return id }
+        return nil
+    }
 }
 
-/// 「自选管理」窗口的数据：上面搜索添加，中间是自选列表，拖动排序、设到价提醒、勾选是否显示在菜单栏、删除；
-/// 下面是提醒设置。自选列表和设置都存在 Settings 里，这里通过闭包读写，保存后菜单栏立即刷新。
+/// 一条搜索结果相对正在看的标签：能添加、已在自选里但不在这个分组（能加入本组）、已经在了。
+enum AddState {
+    case available, joinable, added
+}
+
+/// 「自选管理」窗口的数据：上面搜索添加，顶上一排标签是「全部」和各个分组，下面是这个标签里的票。
+/// 「全部」按自选列表的顺序，勾选「菜单栏」的按这个顺序显示在菜单栏；分组有自己的顺序，一只票可以在几个分组里。
 @MainActor
 final class WatchlistModel: ObservableObject {
     @Published var query = "" {
@@ -29,76 +41,116 @@ final class WatchlistModel: ObservableObject {
     @Published private(set) var results: [SearchResult] = []
     @Published private(set) var message: String?
     @Published private(set) var items: [Security] = []
-    @Published private(set) var alertPrefs: AlertPreferences
-    @Published private(set) var notificationsDenied = false
+    @Published private(set) var groups = WatchlistGroups()
+    /// 正在看的标签；关了窗口再打开仍停在这里。
+    @Published var tab: WatchlistTab = .all
     /// 每取到一轮行情加一，让列表里的现价和涨跌跟着刷新。
     @Published private(set) var quotesVersion = 0
     /// 结构重算的进度说明，由 StatusController 更新。
     @Published var structureNote: String?
 
     private let service: QuoteService
-    private let load: () -> [Security]
-    private let quote: (String) -> Quote?
-    private let tint: (Direction) -> NSColor?
-    private let save: (_ list: [Security], _ refetch: Bool) -> Void
-    private let alerts: AlertSettingsAccess
-    private let recompute: (Set<String>) -> Void
-    private let canRecompute: (String) -> Bool
+    private let access: WatchlistAccess
     private var task: Task<Void, Never>?
 
-    init(service: QuoteService,
-         load: @escaping () -> [Security],
-         quote: @escaping (String) -> Quote?,
-         tint: @escaping (Direction) -> NSColor?,
-         save: @escaping (_ list: [Security], _ refetch: Bool) -> Void,
-         alerts: AlertSettingsAccess,
-         recompute: @escaping (Set<String>) -> Void = { _ in },
-         canRecompute: @escaping (String) -> Bool = { _ in false }) {
+    init(service: QuoteService, access: WatchlistAccess) {
         self.service = service
-        self.load = load
-        self.quote = quote
-        self.tint = tint
-        self.save = save
-        self.alerts = alerts
-        self.recompute = recompute
-        self.canRecompute = canRecompute
-        self.items = load()
-        self.alertPrefs = alerts.load()
-        self.notificationsDenied = alerts.notificationsDenied()
+        self.access = access
+        items = access.load()
+        groups = access.loadGroups()
+        tab = groups.groups.first.map { .group($0.id) } ?? .all
     }
 
-    // MARK: 提醒设置
+    // MARK: 标签
 
-    func reloadAlerts() {
-        alertPrefs = alerts.load()
-        notificationsDenied = alerts.notificationsDenied()
+    var tabs: [WatchlistTab] {
+        [.all] + groups.groups.map { .group($0.id) }
     }
 
-    func setRapidEnabled(_ enabled: Bool) {
-        updateAlerts { $0.rapidEnabled = enabled }
+    func title(_ tab: WatchlistTab) -> String {
+        tab.groupID.flatMap { groups.group($0)?.name } ?? WatchlistGroups.allTitle
     }
 
-    /// 输入框里改了分钟数或幅度；超出范围的收进范围再保存。
-    func setRapid(minutes: Int? = nil, percent: Double? = nil) {
-        updateAlerts {
-            $0.rapid = RapidMoveRule.clamped(minutes: minutes ?? $0.rapid.minutes, percent: percent ?? $0.rapid.percent)
+    func count(_ tab: WatchlistTab) -> Int {
+        tab.groupID.map { groups.group($0)?.symbols.count ?? 0 } ?? items.count
+    }
+
+    var currentGroup: WatchlistGroup? {
+        tab.groupID.flatMap { groups.group($0) }
+    }
+
+    /// 正在看的标签里的票，按这个标签的顺序。
+    var tabItems: [Security] {
+        guard let group = currentGroup else { return items }
+        let bySymbol = Dictionary(items.map { ($0.symbol, $0) }, uniquingKeysWith: { first, _ in first })
+        return group.symbols.compactMap { bySymbol[$0] }
+    }
+
+    // MARK: 分组
+
+    func nameProblem(_ name: String, excluding id: String? = nil) -> String? {
+        groups.nameProblem(name, excluding: id)
+    }
+
+    /// 新建分组并切过去，带上 symbols 里的票（右键「加入分组」里新建时）。
+    func createGroup(_ name: String, with symbols: [String]) {
+        let id = UUID().uuidString
+        updateGroups { $0.creating(name, id: id, symbols: symbols) }
+        if groups.group(id) != nil { tab = .group(id) }
+    }
+
+    func renameGroup(_ id: String, to name: String) {
+        updateGroups { $0.renaming(id, to: name) }
+    }
+
+    func deleteGroup(_ id: String) {
+        updateGroups { $0.deleting(id) }
+        if tab == .group(id) { tab = .all }
+    }
+
+    func canShiftGroup(_ id: String, by offset: Int) -> Bool {
+        groups.shiftingGroup(id, by: offset) != groups
+    }
+
+    func shiftGroup(_ id: String, by offset: Int) {
+        updateGroups { $0.shiftingGroup(id, by: offset) }
+    }
+
+    /// 「全部」里每只票后面写它在哪几个分组里。
+    func groupNames(containing symbol: String) -> [String] {
+        groups.groups.filter { $0.symbols.contains(symbol) }.map(\.name)
+    }
+
+    /// 选中的票是不是都在这个分组里。
+    func isMember(_ symbols: Set<String>, of id: String) -> Bool {
+        guard let group = groups.group(id), !symbols.isEmpty else { return false }
+        return symbols.isSubset(of: group.symbols)
+    }
+
+    func setMember(_ symbols: Set<String>, of id: String, _ member: Bool) {
+        if member {
+            updateGroups { $0.adding(ordered(symbols), to: id) }
+        } else {
+            updateGroups { $0.removing(symbols, from: id) }
         }
     }
 
-    func setSound(_ sound: Bool) {
-        updateAlerts { $0.sound = sound }
+    /// 从正在看的分组里移出，票仍在自选里。
+    func removeFromCurrentGroup(_ symbols: Set<String>) {
+        guard let id = tab.groupID else { return }
+        updateGroups { $0.removing(symbols, from: id) }
     }
 
-    func sendTestAlert() {
-        alerts.sendTest()
+    /// 选中的票按正在看的标签里的顺序排好。
+    func ordered(_ symbols: Set<String>) -> [String] {
+        tabItems.map(\.symbol).filter { symbols.contains($0) }
     }
 
-    private func updateAlerts(_ change: (inout AlertPreferences) -> Void) {
-        var prefs = alertPrefs
-        change(&prefs)
-        guard prefs != alertPrefs else { return }
-        alertPrefs = prefs
-        alerts.save(prefs)
+    private func updateGroups(_ change: (WatchlistGroups) -> WatchlistGroups) {
+        let next = change(groups)
+        guard next != groups else { return }
+        groups = next
+        access.saveGroups(next)
     }
 
     // MARK: 自选
@@ -109,13 +161,13 @@ final class WatchlistModel: ObservableObject {
 
     /// 列表里显示的现价和涨跌幅，没取到时为「--」；颜色和下拉菜单一致，nil 表示不着色。
     func priceLine(_ symbol: String) -> (text: String, color: NSColor?) {
-        let quote = quote(symbol)
-        return (TickerFormat.priceAndPercent(quote), tint(quote?.direction ?? .flat))
+        let quote = access.quote(symbol)
+        return (TickerFormat.priceAndPercent(quote), access.tint(quote?.direction ?? .flat))
     }
 
     /// 最近一次取到的现价；停牌、未取到时为 nil。
     func currentPrice(_ symbol: String) -> Double? {
-        guard let quote = quote(symbol), quote.hasPrice else { return nil }
+        guard let quote = access.quote(symbol), quote.hasPrice else { return nil }
         return Double(quote.price)
     }
 
@@ -123,54 +175,98 @@ final class WatchlistModel: ObservableObject {
         let updated = items.settingPriceAlert(symbol, rise: rise, fall: fall, floor: floor, note: note)
         guard updated != items else { return }
         items = updated
-        save(items, false)
+        access.save(items, false)
     }
 
-    /// 自选在别处（下拉菜单、到价提醒触发后自动清除）被改过后，重新读一遍。
+    /// 自选在别处（下拉菜单、到价提醒触发后自动清除、tidemark-cli）被改过后，重新读一遍。
     func reload() {
-        items = load()
-        reloadAlerts()
+        items = access.load()
+        groups = access.loadGroups()
+        if let id = tab.groupID, groups.group(id) == nil { tab = .all }
     }
 
-    func isAdded(_ result: SearchResult) -> Bool {
-        items.contains { $0.symbol == result.symbol }
+    func addState(_ result: SearchResult) -> AddState {
+        guard items.contains(where: { $0.symbol == result.symbol }) else { return .available }
+        guard let group = currentGroup else { return .added }
+        return group.symbols.contains(result.symbol) ? .added : .joinable
     }
 
+    /// 加进自选；正在看一个分组时同时加进这个分组。已在自选里的只加进分组。
     func add(_ result: SearchResult) {
-        guard !isAdded(result) else { return }
-        items = items.adding(result)
-        save(items, true)
+        if !items.contains(where: { $0.symbol == result.symbol }) {
+            items = items.adding(result)
+            access.save(items, true)
+        }
+        if let id = tab.groupID {
+            updateGroups { $0.adding([result.symbol], to: id) }
+        }
     }
 
     func addFirstAvailable() {
-        if let first = results.first(where: { !isAdded($0) }) { add(first) }
+        if let first = results.first(where: { addState($0) != .added }) { add(first) }
     }
 
+    /// 拖动排序：「全部」里改自选列表的顺序（也是菜单栏的顺序），分组里只改组内顺序。
     func move(from source: IndexSet, to destination: Int) {
-        items.move(fromOffsets: source, toOffset: destination)
-        save(items, false)
+        if let id = tab.groupID {
+            updateGroups { $0.moving(in: id, from: source, to: destination) }
+        } else {
+            items = items.moving(from: source, to: destination)
+            access.save(items, false)
+        }
     }
 
-    func setShownInMenuBar(_ symbol: String, _ shown: Bool) {
-        guard let index = items.firstIndex(where: { $0.symbol == symbol }) else { return }
-        items[index].showInMenuBar = shown
-        save(items, false)
+    func allShownInMenuBar(_ symbols: Set<String>) -> Bool {
+        let chosen = items.filter { symbols.contains($0.symbol) }
+        return !chosen.isEmpty && chosen.allSatisfy(\.showInMenuBar)
     }
 
-    /// 选中的票里能算结构的（通达信自编指数不算）。
+    func setShownInMenuBar(_ symbols: Set<String>, _ shown: Bool) {
+        updateItems(symbols) { $0.showInMenuBar = shown }
+    }
+
+    func allShownInMenu(_ symbols: Set<String>) -> Bool {
+        let chosen = items.filter { symbols.contains($0.symbol) }
+        return !chosen.isEmpty && chosen.allSatisfy(\.showInMenu)
+    }
+
+    func setShownInMenu(_ symbols: Set<String>, _ shown: Bool) {
+        updateItems(symbols) { $0.showInMenu = shown }
+    }
+
+    private func updateItems(_ symbols: Set<String>, _ change: (inout Security) -> Void) {
+        var list = items
+        for index in list.indices where symbols.contains(list[index].symbol) {
+            change(&list[index])
+        }
+        guard list != items else { return }
+        items = list
+        access.save(items, false)
+    }
+
+    /// 选中的票里能算结构的。
     func structureTargets(_ selection: Set<String>) -> Set<String> {
-        Set(items.map(\.symbol).filter { selection.contains($0) && canRecompute($0) })
+        Set(items.map(\.symbol).filter { selection.contains($0) && access.canRecompute($0) })
     }
 
     func recomputeStructures(_ selection: Set<String>) {
         let targets = structureTargets(selection)
         guard !targets.isEmpty else { return }
-        recompute(targets)
+        access.recompute(targets)
     }
 
-    func remove(_ symbol: String) {
-        items.removeAll { $0.symbol == symbol }
-        save(items, false)
+    /// 双击、回车或右键「查看结构」：按列表顺序打开选中的票的结构窗口。
+    func openStructures(_ selection: Set<String>) {
+        for symbol in ordered(selection) where access.canRecompute(symbol) {
+            access.openStructure(symbol)
+        }
+    }
+
+    /// 从自选中删除，同时离开所有分组。
+    func remove(_ symbols: Set<String>) {
+        items.removeAll { symbols.contains($0.symbol) }
+        access.save(items, false)
+        groups = access.loadGroups()
     }
 
     func resetSearch() {
@@ -213,12 +309,16 @@ final class WatchlistModel: ObservableObject {
 struct WatchlistView: View {
     @ObservedObject var model: WatchlistModel
     @FocusState private var searchFocused: Bool
-    @State private var editingAlert: String?
     @State private var selection = Set<String>()
+    @State private var editingAlert: String?
+    /// 新建分组的输入框开着时，是新建后要放进去的票（从右键「加入分组」里新建时有，点 ＋ 新建时为空）。
+    @State private var creatingGroup: [String]?
+    @State private var renamingGroup: String?
+    @State private var deletingGroup: WatchlistGroup?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("添加：输入代码、名称或拼音首字母，如 600519、茅台、gzmt", text: $model.query)
+            TextField(searchPrompt, text: $model.query)
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
                 .onSubmit { model.addFirstAvailable() }
@@ -227,47 +327,49 @@ struct WatchlistView: View {
                 searchResults
             }
 
-            HStack(alignment: .firstTextBaseline) {
-                Text("我的自选").font(.headline)
-                Spacer()
-                Text("拖动调整顺序；勾选「菜单栏」的按这个顺序显示在菜单栏")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            tabBar
 
             HStack(spacing: 8) {
-                let targets = model.structureTargets(selection)
-                Button(targets.isEmpty ? "重算所选的结构" : "重算所选的结构（\(targets.count)）") {
-                    model.recomputeStructures(selection)
-                }
-                .disabled(targets.isEmpty)
+                Spacer()
                 if let note = model.structureNote {
                     Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-            }
-
-            if model.items.isEmpty {
-                Text("还没有自选，在上面搜索添加。")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(selection: $selection) {
-                    ForEach(model.items, id: \.symbol) { item in
-                        row(item)
-                    }
-                    .onMove { model.move(from: $0, to: $1) }
+                let targets = model.structureTargets(selection)
+                Button(targets.isEmpty ? "重算所选的结构" : "重算所选的结构（\(targets.count)）") {
+                    model.recomputeStructures(selection)
                 }
-                .listStyle(.inset)
+                .disabled(targets.isEmpty)
             }
 
-            AlertSettingsSection(model: model)
+            list
+
+            Text(model.tab == .all
+                 ? "拖动调整顺序，勾选「菜单栏」的按这个顺序显示在菜单栏；勾选「下拉菜单」的显示在下拉菜单里它所在的分组。双击看结构，右键加入分组、设提醒、删除。"
+                 : "拖动调整组内顺序，下拉菜单里这一组按这个顺序。双击看结构，右键加入其他分组、设提醒、移出本组。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .padding(14)
-        .frame(width: 580, height: 680)
+        .frame(minWidth: 700, idealWidth: 760, maxWidth: .infinity, minHeight: 460, idealHeight: 600, maxHeight: .infinity)
         .onAppear { searchFocused = true }
+        .onChange(of: model.tab) { _ in selection = [] }
+        .confirmationDialog(
+            "删除分组「\(deletingGroup?.name ?? "")」？",
+            isPresented: Binding(get: { deletingGroup != nil }, set: { if !$0 { deletingGroup = nil } }),
+            presenting: deletingGroup
+        ) { group in
+            Button("删除分组", role: .destructive) { model.deleteGroup(group.id) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("组里的票仍留在「全部」和其他分组里。")
+        }
+    }
+
+    private var searchPrompt: String {
+        let hint = "输入代码、名称或拼音首字母，如 600519、茅台、gzmt"
+        return model.currentGroup.map { "添加到「\($0.name)」：" + hint } ?? "添加：" + hint
     }
 
     private var searchResults: some View {
@@ -290,9 +392,12 @@ struct WatchlistView: View {
                         .padding(.vertical, 1)
                         .background(.quaternary, in: Capsule())
                     Spacer()
-                    if model.isAdded(result) {
-                        Text("已添加").foregroundStyle(.secondary)
-                    } else {
+                    switch model.addState(result) {
+                    case .added:
+                        Text(model.tab == .all ? "已添加" : "已在本组").foregroundStyle(.secondary)
+                    case .joinable:
+                        Button("加入本组") { model.add(result) }
+                    case .available:
                         Button("添加") { model.add(result) }
                     }
                 }
@@ -305,6 +410,169 @@ struct WatchlistView: View {
         }
     }
 
+    // MARK: 标签
+
+    private var tabBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(model.tabs, id: \.self) { tab in
+                    tabButton(tab)
+                }
+                Button {
+                    creatingGroup = []
+                } label: {
+                    Image(systemName: "plus")
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("新建分组")
+                .popover(isPresented: Binding(get: { creatingGroup != nil }, set: { if !$0 { creatingGroup = nil } }),
+                         arrowEdge: .bottom) {
+                    GroupNameEditor(title: "新建分组", name: "", confirm: "新建",
+                                    problem: { model.nameProblem($0) }) { name in
+                        model.createGroup(name, with: creatingGroup ?? [])
+                        creatingGroup = nil
+                    } onCancel: {
+                        creatingGroup = nil
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func tabButton(_ tab: WatchlistTab) -> some View {
+        let selected = model.tab == tab
+        return Button {
+            model.tab = tab
+        } label: {
+            HStack(spacing: 5) {
+                Text(model.title(tab))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                Text("\(model.count(tab))")
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(selected ? Color.primary.opacity(0.1) : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .contextMenu { tabMenu(tab) }
+        .popover(isPresented: Binding(
+            get: { tab.groupID != nil && renamingGroup == tab.groupID },
+            set: { if !$0 { renamingGroup = nil } }), arrowEdge: .bottom) {
+            if let id = tab.groupID {
+                GroupNameEditor(title: "重命名分组", name: model.title(tab), confirm: "保存",
+                                problem: { model.nameProblem($0, excluding: id) }) { name in
+                    model.renameGroup(id, to: name)
+                    renamingGroup = nil
+                } onCancel: {
+                    renamingGroup = nil
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tabMenu(_ tab: WatchlistTab) -> some View {
+        if let id = tab.groupID, let group = model.groups.group(id) {
+            Button("重命名…") { later { renamingGroup = id } }
+            Button("左移") { model.shiftGroup(id, by: -1) }
+                .disabled(!model.canShiftGroup(id, by: -1))
+            Button("右移") { model.shiftGroup(id, by: 1) }
+                .disabled(!model.canShiftGroup(id, by: 1))
+            Divider()
+            Button("删除分组") {
+                if group.symbols.isEmpty { model.deleteGroup(id) } else { later { deletingGroup = group } }
+            }
+        }
+    }
+
+    // MARK: 列表
+
+    @ViewBuilder
+    private var list: some View {
+        let rows = model.tabItems
+        if rows.isEmpty {
+            Text(model.tab == .all ? "还没有自选，在上面搜索添加。" : "这个分组还没有票：在上面搜索添加，或在「全部」里选中后右键加入分组。")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List(selection: $selection) {
+                ForEach(rows, id: \.symbol) { item in
+                    row(item)
+                }
+                .onMove { model.move(from: $0, to: $1) }
+            }
+            .listStyle(.inset)
+            .contextMenu(forSelectionType: String.self) { ids in
+                rowMenu(ids)
+            } primaryAction: { ids in
+                model.openStructures(ids)
+            }
+            .onDeleteCommand {
+                if model.currentGroup != nil {
+                    model.removeFromCurrentGroup(selection)
+                } else {
+                    model.remove(selection)
+                }
+                selection = []
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rowMenu(_ ids: Set<String>) -> some View {
+        if !ids.isEmpty {
+            Button("查看结构") { model.openStructures(ids) }
+                .disabled(model.structureTargets(ids).isEmpty)
+            Button("重算结构") { model.recomputeStructures(ids) }
+                .disabled(model.structureTargets(ids).isEmpty)
+            if ids.count == 1, let symbol = ids.first {
+                Button("到价提醒…") { later { editingAlert = symbol } }
+            }
+            Divider()
+            Toggle("显示在菜单栏", isOn: Binding(
+                get: { model.allShownInMenuBar(ids) },
+                set: { model.setShownInMenuBar(ids, $0) }))
+            Toggle("显示在下拉菜单", isOn: Binding(
+                get: { model.allShownInMenu(ids) },
+                set: { model.setShownInMenu(ids, $0) }))
+            Menu("加入分组") {
+                ForEach(model.groups.groups) { group in
+                    Toggle(group.name, isOn: Binding(
+                        get: { model.isMember(ids, of: group.id) },
+                        set: { model.setMember(ids, of: group.id, $0) }))
+                }
+                if !model.groups.groups.isEmpty { Divider() }
+                Button("新建分组…") {
+                    let symbols = model.ordered(ids)
+                    later { creatingGroup = symbols }
+                }
+            }
+            Divider()
+            if let group = model.currentGroup {
+                Button("从「\(group.name)」移出") {
+                    model.removeFromCurrentGroup(ids)
+                    selection.subtract(ids)
+                }
+            }
+            Button("从自选中删除") {
+                model.remove(ids)
+                selection.subtract(ids)
+            }
+        }
+    }
+
+    /// 菜单收起之后再弹出输入框，菜单还开着时弹不出来。
+    private func later(_ action: @escaping () -> Void) {
+        DispatchQueue.main.async(execute: action)
+    }
+
     private func row(_ item: Security) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal")
@@ -314,7 +582,16 @@ struct WatchlistView: View {
             Text(item.symbol.uppercased())
                 .font(.system(.callout, design: .monospaced))
                 .foregroundStyle(.secondary)
-            Spacer()
+            if model.tab == .all {
+                let names = model.groupNames(containing: item.symbol)
+                if !names.isEmpty {
+                    Text(names.joined(separator: "、"))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
             priceText(item.symbol)
             if let summary = item.alertSummary {
                 Text(summary)
@@ -327,6 +604,7 @@ struct WatchlistView: View {
                 Image(systemName: item.hasPriceAlert ? "bell.fill" : "bell")
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("到价提醒")
             .popover(isPresented: Binding(
                 get: { editingAlert == item.symbol },
                 set: { if !$0 { editingAlert = nil } })) {
@@ -336,16 +614,14 @@ struct WatchlistView: View {
                     editingAlert = nil
                 }
             }
+            Toggle("下拉菜单", isOn: Binding(
+                get: { item.showInMenu },
+                set: { model.setShownInMenu([item.symbol], $0) }))
+                .toggleStyle(.checkbox)
             Toggle("菜单栏", isOn: Binding(
                 get: { item.showInMenuBar },
-                set: { model.setShownInMenuBar(item.symbol, $0) }))
+                set: { model.setShownInMenuBar([item.symbol], $0) }))
                 .toggleStyle(.checkbox)
-            Button {
-                model.remove(item.symbol)
-            } label: {
-                Image(systemName: "trash")
-            }
-            .buttonStyle(.borderless)
         }
         .padding(.vertical, 2)
     }
@@ -367,82 +643,59 @@ struct WatchlistView: View {
     }
 }
 
-/// 窗口底部的提醒设置：异动提醒（几分钟内涨跌超过多少，自己填）、提醒时出声、发测试提醒。
-struct AlertSettingsSection: View {
-    @ObservedObject var model: WatchlistModel
-    @State private var minutesText = ""
-    @State private var percentText = ""
-    @FocusState private var focus: Field?
+/// 新建或重命名分组时填名字。名字不能用时在下面写明原因。
+struct GroupNameEditor: View {
+    let title: String
+    let confirm: String
+    let problem: (String) -> String?
+    let onSave: (String) -> Void
+    let onCancel: () -> Void
 
-    private enum Field { case minutes, percent }
+    @State private var name: String
+    @State private var shownProblem: String?
+    @FocusState private var focused: Bool
+
+    init(title: String, name: String, confirm: String, problem: @escaping (String) -> String?,
+         onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        self.title = title
+        self.confirm = confirm
+        self.problem = problem
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _name = State(initialValue: name)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("提醒").font(.headline)
-            HStack(spacing: 6) {
-                Toggle("异动提醒：", isOn: Binding(
-                    get: { model.alertPrefs.rapidEnabled },
-                    set: { model.setRapidEnabled($0) }))
-                    .toggleStyle(.checkbox)
-                TextField("5", text: $minutesText)
-                    .frame(width: 44)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focus, equals: .minutes)
-                    .onSubmit(commitFields)
-                    .disabled(!model.alertPrefs.rapidEnabled)
-                Text("分钟内涨跌超过")
-                TextField("2", text: $percentText)
-                    .frame(width: 52)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focus, equals: .percent)
-                    .onSubmit(commitFields)
-                    .disabled(!model.alertPrefs.rapidEnabled)
-                Text("%")
-                Spacer()
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline)
+            TextField("分组名", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit(save)
+                .frame(width: 220)
+            if let shownProblem {
+                Text(shownProblem)
+                    .font(.callout)
+                    .foregroundStyle(.red)
             }
-            .textFieldStyle(.roundedBorder)
             HStack {
-                Toggle("提醒时播放声音", isOn: Binding(
-                    get: { model.alertPrefs.sound },
-                    set: { model.setSound($0) }))
-                    .toggleStyle(.checkbox)
                 Spacer()
-                if model.notificationsDenied {
-                    Button("通知权限已关闭，去系统设置开启") { Notifier.openNotificationSettings() }
-                } else {
-                    Button("发送测试提醒") { model.sendTestAlert() }
-                }
+                Button("取消", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(confirm, action: save)
+                    .keyboardShortcut(.defaultAction)
             }
-            Text("分钟可填 1–30，幅度可填 0.1–20。按行情时间算：现价比这几分钟内的最低价涨了、或比最高价跌了这么多就提醒，"
-                 + "同一只票同一方向 \(Int(AlertMonitor.rapidCooldown / 60)) 分钟内只提醒一次。到价提醒点每只票右边的铃铛设置。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(10)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-        .onAppear(perform: showSavedValues)
-        .onDisappear(perform: commitFields)
-        .onChange(of: focus) { _ in commitFields() }
-        .onChange(of: minutesText) { text in
-            if let minutes = RapidMoveRule.parseMinutes(text) { model.setRapid(minutes: minutes) }
-        }
-        .onChange(of: percentText) { text in
-            if let percent = RapidMoveRule.parsePercent(text) { model.setRapid(percent: percent) }
-        }
-        .onChange(of: model.alertPrefs.rapid) { _ in
-            if focus == nil { showSavedValues() }
-        }
+        .padding(14)
+        .onAppear { focused = true }
     }
 
-    /// 输入框改成实际保存的值：超出范围的显示收进范围后的数，填错的恢复成原来的数。
-    private func commitFields() {
-        showSavedValues()
-    }
-
-    private func showSavedValues() {
-        minutesText = String(model.alertPrefs.rapid.minutes)
-        percentText = model.alertPrefs.rapid.percentText
+    private func save() {
+        if let reason = problem(name) {
+            shownProblem = reason
+            return
+        }
+        onSave(name)
     }
 }
 
@@ -543,6 +796,7 @@ struct AlertEditor: View {
     }
 }
 
+
 @MainActor
 final class WatchlistWindowController: NSWindowController {
     let model: WatchlistModel
@@ -551,9 +805,11 @@ final class WatchlistWindowController: NSWindowController {
         self.model = model
         let window = NSWindow(contentViewController: NSHostingController(rootView: WatchlistView(model: model)))
         window.title = "自选管理"
-        window.styleMask = [.titled, .closable]
+        window.styleMask = [.titled, .closable, .resizable]
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 580, height: 680))
+        window.contentMinSize = NSSize(width: 700, height: 460)
+        window.setContentSize(NSSize(width: 760, height: 600))
+        window.setFrameAutosaveName("WatchlistWindow")
         super.init(window: window)
     }
 

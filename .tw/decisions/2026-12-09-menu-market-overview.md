@@ -1,13 +1,13 @@
 ---
-title: "下拉菜单顶上显示市场概况，自选分成指数和个股两组"
+title: "下拉菜单顶上显示市场概况，自选按分组分节"
 scope: ["self:app/StatusController.swift", "self:quotes/Market.swift", "self:quotes/QuoteService.swift", "self:quotes/Tdx.swift", "self:quotes/TdxClient.swift", "self:quotes/Tencent.swift", "self:watchlist/Models.swift"]
 source: ["self:quotes/Market.swift"]
 status: "accepted"
 tags: ["下拉菜单", "市场概况", "涨跌家数", "两市成交额", "缩量", "放量", "指数分组", "上证指数", "深证成指", "5 日分时"]
 symbols: ["MenuTextView", "MarketOverview", "MarketBreadth", "MarketTurnover", "TurnoverComparison", "TurnoverDay", "TencentMinutes", "WatchGroup", "TurnoverHistoryCache"]
-related: ["decisions/2026-12-08-tdx-average-price-source.md", "rules/tencent-quote-batch-size.md", "rules/refresh-trading-hours.md"]
+related: ["decisions/2026-12-10-watchlist-groups.md", "decisions/2026-12-08-tdx-average-price-source.md", "rules/tencent-quote-batch-size.md", "rules/refresh-trading-hours.md"]
 ---
-# 下拉菜单顶上显示市场概况，自选分成指数和个股两组
+# 下拉菜单顶上显示市场概况，自选按分组分节
 
 用户 2026-12-09 给了两张参考图（涨跌平家数加成交额、缩量、昨成交的竖条；指数卡片一行加自选表格），要求“把指数和个股进行区分展示，同时把实时的市场行情也给展示出来”。先出设计、验证数据源，用户同意按建议做。
 
@@ -18,9 +18,16 @@ related: ["decisions/2026-12-08-tdx-average-price-source.md", "rules/tencent-quo
 - 涨跌家数取自通达信上证指数（市场 1）、深证成指（市场 0）行情的买一量、卖一量位置，2026-12-09 和东方财富 `f104/f105` 对照只差几家（取数先后）。两市缺一个就不显示，不拿半边充数。
 - 成交额取腾讯行情第 37 项（万元），上证指数加深证成指；昨日数据取腾讯 5 日分时，每个北京自然日取一次。缓存里缺上一个交易日才丢掉重取；9:25–9:30 行情时间早于第一分钟、比不出来时不重取（用户 2026-12-09 要求省掉这段每轮重取的请求）。上一个交易日按日期早于行情日期的最近一天，周末、节假日不用交易日历。
 - 每轮刷新：腾讯自选报价（每 100 只一个）、腾讯两只指数的成交额各一个请求，通达信只连一次——自编指数和上证指数、深证成指放在同一个行情请求里（用户 2026-12-09 要求合并）。`QuoteService.refresh` 把结果分成自选报价和市场概况两个任务交付，市场概况慢时不拖住自选报价；这一轮没取到的项留着上一轮的，从没取到过的写「取不到」。
-- 指数组按代码判断：`sh000`、`sz399`、`bj899` 开头和通达信自编指数；其余（个股、ETF、LOF）归自选组。指数组只放自选里已有的指数，不内置固定指数（项目规则 3）。下拉菜单里上移、下移只在同组里换位置，菜单栏的左移、右移不变。
+- 自选在概况下面按分组分节，分组由用户在自选管理窗口里建，每只票勾选是否显示在下拉菜单，见 [自选分组](2026-12-10-watchlist-groups.md)。第一次有分组时仍按代码分出「指数」「自选」两组：`sh000`、`sz399`、`bj899` 开头和通达信自编指数归指数，其余（个股、ETF、LOF）归自选。不内置固定指数（项目规则 3）。
 - 成交额相加、相减在 Swift 里算：项目规则 1 管 K 线与结构计算，这是显示用的加减。
 
 ### 备选
 - 东方财富 `push2` 直接给涨跌平家数：要加新的行情来源，通达信已经能给涨跌家数，没用。
 - 内置一组固定指数（上证、深证、创业板、科创 50、沪深 300）：产品做减法，用户自选里已有需要的指数。
+
+## 放弃过的做法
+- 下拉菜单固定按代码分「指数」「自选」两节，上移、下移只在同组里换位置
+  放弃原因：用户 2026-12-10 要自己建分组，并按票设置哪些显示到下拉菜单
+  重新考虑的条件：用户不再需要自定义分组
+  来源：本条目 2026-12-09 的版本、decisions/2026-12-10-watchlist-groups.md
+  关键词：指数组、自选组、按代码分组、WatchGroup、shiftedInGroup
