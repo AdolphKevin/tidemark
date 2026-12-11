@@ -275,10 +275,16 @@ final class StatusController: NSObject, NSMenuDelegate {
         NSAttributedString(string: string, attributes: [.font: barFont, .foregroundColor: color])
     }
 
-    /// 下拉菜单里数字的颜色；nil 表示用菜单默认的文字颜色。
+    /// 自选管理窗口里数字的颜色；nil 表示用默认的文字颜色。窗口不透明，文字颜色看得清；下拉菜单改用色块（见 chip）。
     private func color(for direction: Direction) -> NSColor? {
         guard let tint = TickerFormat.tint(direction, style: settings.colorStyle) else { return nil }
         return Palette.of(settings.colorStyle).color(for: tint)
+    }
+
+    /// 下拉菜单里带涨跌意思的数做成色块，颜色按配色；不分涨跌的配色和平盘用灰色块。
+    private func chip(_ text: String, _ direction: Direction, minWidth: CGFloat = 0) -> NSAttributedString {
+        let fill = Palette.of(settings.colorStyle).chipFill(for: TickerFormat.tint(direction, style: settings.colorStyle))
+        return MenuChip.attachment(text, fill: fill, minWidth: minWidth, alignedTo: rowFont)
     }
 
     // MARK: - 下拉菜单
@@ -428,7 +434,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         return item
     }
 
-    /// 市场概况第一行：沪深两市的上涨、下跌家数，红涨绿跌跟着配色走。
+    /// 市场概况第一行：沪深两市的上涨、下跌家数，家数放在色块里，红涨绿跌跟着配色走。
     private func breadthTitle() -> NSAttributedString {
         let base = marketAttributes()
         guard let breadth = market?.breadth else {
@@ -437,14 +443,12 @@ final class StatusController: NSObject, NSMenuDelegate {
         let title = NSMutableAttributedString()
         for (label, count, direction) in [("上涨 ", breadth.up, Direction.up), ("　　下跌 ", breadth.down, .down)] {
             title.append(NSAttributedString(string: label, attributes: base))
-            var number = base
-            if let tint = color(for: direction) { number[.foregroundColor] = tint }
-            title.append(NSAttributedString(string: String(count), attributes: number))
+            title.append(chip(String(count), direction))
         }
         return title
     }
 
-    /// 市场概况第二行：两市成交额，和昨天同一时刻、昨天全天比。「放量 / 缩量 + 金额」按配色着色，放量算涨、缩量算跌。
+    /// 市场概况第二行：两市成交额，和昨天同一时刻、昨天全天比。「放量 / 缩量 + 金额」放在色块里，放量算涨、缩量算跌。
     private func turnoverTitle() -> NSAttributedString {
         let base = marketAttributes()
         guard let market, let turnover = market.turnover else {
@@ -454,11 +458,8 @@ final class StatusController: NSObject, NSMenuDelegate {
         if let comparison = market.comparison {
             let label = comparison.wholeDay ? "较昨日" : "较昨日同时"
             title.append(NSAttributedString(string: "　" + label + " ", attributes: base))
-            var change = base
-            let trend = TickerFormat.turnoverTrend(now: turnover, previous: comparison.previousSameTime)
-            if let tint = color(for: trend) { change[.foregroundColor] = tint }
-            title.append(NSAttributedString(
-                string: TickerFormat.turnoverChange(now: turnover, previous: comparison.previousSameTime), attributes: change))
+            title.append(chip(TickerFormat.turnoverChange(now: turnover, previous: comparison.previousSameTime),
+                              TickerFormat.turnoverTrend(now: turnover, previous: comparison.previousSameTime)))
             title.append(NSAttributedString(string: "　昨日 " + TickerFormat.turnover(comparison.previousTotal), attributes: base))
         } else {
             title.append(NSAttributedString(string: "　昨日成交取不到", attributes: base))
@@ -493,10 +494,10 @@ final class StatusController: NSObject, NSMenuDelegate {
             title.append(NSAttributedString(string: "\t--", attributes: base))
             return title
         }
-        var numbers = base
-        if let tint = color(for: quote.direction) { numbers[.foregroundColor] = tint }
-        let columns = "\t\(quote.price)\t\(TickerFormat.percent(quote.changePercent))\t\(TickerFormat.signedChange(quote.change))"
-        title.append(NSAttributedString(string: columns, attributes: numbers))
+        // 现价、涨跌额用菜单的文字颜色，和名称一样亮；涨跌幅放进色块，颜色只在色块上（见 MenuChip）。
+        title.append(NSAttributedString(string: "\t\(quote.price)\t", attributes: base))
+        title.append(chip(TickerFormat.percent(quote.changePercent), quote.direction, minWidth: MenuChip.percentWidth))
+        title.append(NSAttributedString(string: "\t" + TickerFormat.signedChange(quote.change), attributes: base))
         return title
     }
 
@@ -793,18 +794,24 @@ private struct MenuRow {
     let members: Set<String>
 }
 
+/// 菜单里的文字视图默认跟着菜单的半透明效果混色，画进去的色块会被整体提亮（市场概况的暗红色块显示成粉色，
+/// 用户 2026-12-11 截图）；关掉混色，色块和自选行里的一样。
+private final class SolidLabel: NSTextField {
+    override var allowsVibrancy: Bool { false }
+}
+
 /// 下拉菜单里只用来看的一行字。停用的菜单项系统会整行调淡，标题里写明文字颜色也一样（用户 2026-12-09 指出市场概况看不清），
 /// 所以放进自定义视图：不调淡，不高亮，点了也不收起菜单。
 /// 文字左边和普通菜单项的文字对齐：菜单有勾选列时留 24，没有时留 15（2026-12-09 在 macOS 15 上弹出菜单截图量的）。
 private final class MenuTextView: NSView {
-    private let label: NSTextField
+    private let label: SolidLabel
     private var leading: NSLayoutConstraint!
     /// 超过这个宽度就换行，行高跟着字数变；nil 时只显示一行。
     private let wrapWidth: CGFloat?
 
     init(wrapWidth: CGFloat? = nil) {
         self.wrapWidth = wrapWidth
-        label = wrapWidth == nil ? NSTextField(labelWithString: "") : NSTextField(wrappingLabelWithString: "")
+        label = wrapWidth == nil ? SolidLabel(labelWithString: "") : SolidLabel(wrappingLabelWithString: "")
         super.init(frame: NSRect(x: 0, y: 0, width: 200, height: 22))
         autoresizingMask = .width
         label.translatesAutoresizingMaskIntoConstraints = false

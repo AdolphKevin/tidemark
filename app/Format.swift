@@ -76,7 +76,7 @@ public enum TickerFormat {
         }
     }
 
-    /// 放量算涨、缩量算跌，下拉菜单按配色给「放量 / 缩量 + 金额」着色；差不到一亿算持平，不着色。
+    /// 放量算涨、缩量算跌，下拉菜单按配色给「放量 / 缩量 + 金额」的色块着色；差不到一亿算持平，用灰色块。
     public static func turnoverTrend(now: Double, previous: Double) -> Direction {
         let difference = now - previous
         if abs(difference) < 1e8 { return .flat }
