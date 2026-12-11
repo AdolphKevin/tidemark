@@ -12,6 +12,7 @@ use czsc_core::{
         direction::Direction,
         fx::FX,
         mark::Mark,
+        segment::LineSegment,
         structure::{
             PenZone, PenZoneDirection, PenZoneLevelPoint, PenZoneThirdPointAttempt, ThirdPointKind,
             ThirdPointState,
@@ -154,6 +155,12 @@ enum Basis {
     ThirdSegment {
         departure: usize,
         retest: usize,
+    },
+    AfterThird {
+        third_time: Time,
+        departure: RangeInclusive<usize>,
+        next: RangeInclusive<usize>,
+        force: Option<(ForceInterval, ForceInterval)>,
     },
 }
 
@@ -305,6 +312,64 @@ impl<'a> Inputs<'a> {
         force
     }
 
+    fn pen_exceeded_by(&self, index: usize, known: Time) -> bool {
+        let end = self.pens[index];
+        self.pens[index + 1..]
+            .iter()
+            .take_while(|pen| pen.time <= known)
+            .any(|pen| {
+                pen.direction == end.direction && more_extreme(end.direction, pen.end, end.end)
+            })
+    }
+
+    fn point_after_third(
+        &self,
+        anchor: &Point,
+        departure: RangeInclusive<usize>,
+        next: RangeInclusive<usize>,
+        confirmed_at: Option<Time>,
+    ) -> Option<Point> {
+        let (direction, first, second) = match anchor.kind {
+            Kind::Buy3 => (Direction::Up, Kind::Sell1, Kind::Sell2),
+            Kind::Sell3 => (Direction::Down, Kind::Buy1, Kind::Buy2),
+            _ => return None,
+        };
+        let departed = self.pens[*departure.end()];
+        let end = self.pens[*next.end()];
+        if departed.direction != direction || end.direction != direction {
+            return None;
+        }
+        let (kind, strength, subtype, force) = if more_extreme(direction, end.end, departed.end) {
+            let entry = self.force_interval(*departure.start(), *departure.end());
+            let exit = self.force_interval(*next.start(), *next.end());
+            let strength = entry.weakens(&exit)?;
+            (first, strength, Some(Subtype::Quasi), Some((entry, exit)))
+        } else {
+            let amplitude = (departed.end - anchor.price).abs();
+            let strength = second_strength((end.end - departed.end).abs() / amplitude);
+            (second, strength, None, None)
+        };
+        Some(Point {
+            kind,
+            view: anchor.view,
+            scope: anchor.scope,
+            zone: anchor.zone,
+            subtype,
+            time: end.time,
+            price: end.end,
+            confirmed_at,
+            strength,
+            with: vec![],
+            failed_at: None,
+            basis: vec![Basis::AfterThird {
+                third_time: anchor.time,
+                departure,
+                next,
+                force,
+            }],
+        })
+    }
+
     fn failure(&self, known: Time, zone: &PenZone, kind: Kind) -> Option<Time> {
         let start = self
             .bars
@@ -432,7 +497,7 @@ impl<'a> PointSet<'a> {
                 entry.insert(point);
             }
             Entry::Occupied(mut entry) => {
-                // The same rule and endpoint can have several matches in one view.
+                // Several rules can yield the same kind at one endpoint in one view.
                 // Keep the first formal source, earliest confirmation and best strength.
                 let existing = entry.get_mut();
                 if existing.confirmed_at.is_none() && point.confirmed_at.is_some() {
@@ -567,14 +632,7 @@ impl<'a> PointSet<'a> {
                     continue;
                 };
                 let known = retest.known.max(first.confirmed_at).max(fractal_at);
-                if pens[index + 1..]
-                    .iter()
-                    .take_while(|pen| pen.time <= known)
-                    .any(|pen| {
-                        pen.direction == origin.direction
-                            && more_extreme(origin.direction, pen.end, retest.end)
-                    })
-                {
+                if self.input.pen_exceeded_by(index, known) {
                     continue;
                 }
                 if best.is_none_or(|previous| (known, index) < previous) {
@@ -598,13 +656,7 @@ impl<'a> PointSet<'a> {
                 continue;
             }
             let retained_ratio = (pens[index].end - origin.end).abs() / amplitude;
-            let strength = if retained_ratio >= 0.618 {
-                Strength::Strong
-            } else if retained_ratio >= 0.5 {
-                Strength::Standard
-            } else {
-                Strength::Weak
-            };
+            let strength = second_strength(retained_ratio);
             let kind = if origin.direction == Direction::Down {
                 Kind::Buy2
             } else {
@@ -760,6 +812,42 @@ impl<'a> PointSet<'a> {
         Ok(())
     }
 
+    fn pen_third_follow_ups(&self) -> Vec<(usize, Point)> {
+        let pens = &self.input.pens;
+        self.points
+            .values()
+            .filter_map(|anchor| {
+                let Basis::ThirdPen {
+                    departure, retest, ..
+                } = *anchor.basis.first()?
+                else {
+                    return None;
+                };
+                let index = retest + 1;
+                let next = pens.get(index)?;
+                let known = next.fractal_at.map(|time| {
+                    let known = time.max(next.known);
+                    anchor.confirmed_at.map_or(known, |third| known.max(third))
+                });
+                let confirmed_at =
+                    known.filter(|_| next.completed && anchor.confirmed_at.is_some());
+                let point = self.input.point_after_third(
+                    anchor,
+                    departure..=departure,
+                    index..=index,
+                    confirmed_at,
+                )?;
+                if point.subtype.is_none() {
+                    let known = known?;
+                    if self.input.pen_exceeded_by(index, known) {
+                        return None;
+                    }
+                }
+                Some((index, point))
+            })
+            .collect()
+    }
+
     fn third_buy_extensions(&mut self, zones: &[&PenZone]) {
         let pens = &self.input.pens;
         let rails: BTreeMap<_, _> = zones.iter().map(|zone| (zone.id(), zone.high)).collect();
@@ -843,6 +931,16 @@ fn is_component(zone: &PenZone, index: usize) -> bool {
 
 fn first_pullback(pens: &[Pen], seed_end: usize) -> Option<usize> {
     (seed_end + 1..pens.len()).find(|&i| pens[i].direction == Direction::Down)
+}
+
+fn second_strength(retained_ratio: f64) -> Strength {
+    if retained_ratio >= 0.618 {
+        Strength::Strong
+    } else if retained_ratio >= 0.5 {
+        Strength::Standard
+    } else {
+        Strength::Weak
+    }
 }
 
 fn follow_up_strength(price: f64, low: f64, anchor: f64, tolerance: f64) -> Strength {
@@ -960,6 +1058,8 @@ fn zone_comparisons(
         subtype,
         retest: None,
     }];
+    // Local divergence predates the third-point follow-up rule. It can
+    // already seed a first-to-second chain even without a recorded third point.
     let previous = index - 2;
     let retest = index - 1;
     let rail = if current.direction == Direction::Down {
@@ -982,6 +1082,26 @@ fn zone_comparisons(
     Some((boundary, comparisons))
 }
 
+fn segment_confirmation(
+    input: &Inputs<'_>,
+    segment: &LineSegment,
+    index: usize,
+) -> Result<(Time, bool), String> {
+    let evidence = segment
+        .confirmation
+        .as_ref()
+        .ok_or_else(|| format!("本级三类点缺少线段 {index} 的确认依据"))?;
+    let mut completed = true;
+    for pen in evidence
+        .source_positions
+        .iter()
+        .filter_map(|position| position.checked_sub(1))
+    {
+        completed &= point_pen(&input.pens, pen)?.completed;
+    }
+    Ok((evidence.confirmation_time, completed))
+}
+
 fn segment_point(
     input: &Inputs<'_>,
     structure: &StructureAnalysis,
@@ -997,16 +1117,10 @@ fn segment_point(
             .segments
             .finished
             .get(index)
-            .and_then(|segment| segment.confirmation.as_ref())
             .ok_or_else(|| format!("本级三类点缺少线段 {index} 的确认依据"))?;
-        known = known.max(segment.confirmation_time);
-        for pen in segment
-            .source_positions
-            .iter()
-            .filter_map(|position| position.checked_sub(1))
-        {
-            completed &= point_pen(&input.pens, pen)?.completed;
-        }
+        let (confirmed_at, sources_completed) = segment_confirmation(input, segment, index)?;
+        known = known.max(confirmed_at);
+        completed &= sources_completed;
     }
     let kind = Kind::from(event.kind);
     Ok(Point {
@@ -1026,6 +1140,48 @@ fn segment_point(
             retest: event.retest_segment,
         }],
     })
+}
+
+fn segment_third_follow_up(
+    input: &Inputs<'_>,
+    structure: &StructureAnalysis,
+    event: &PenZoneLevelPoint,
+    anchor: &Point,
+) -> Result<Option<(usize, Point)>, String> {
+    let index = event.retest_segment + 1;
+    let finished = &structure.segments.finished;
+    let (Some(third_at), Some(next)) = (anchor.confirmed_at, finished.get(index)) else {
+        return Ok(None);
+    };
+    let retest = &finished[event.retest_segment];
+    if next.component_start != retest.component_end + 1 {
+        return Ok(None);
+    }
+    let (next_at, completed) = segment_confirmation(input, next, index)?;
+    if !completed {
+        return Ok(None);
+    }
+    let departure = &finished[event.departure_segment];
+    let known = next_at.max(third_at);
+    let point = input.point_after_third(
+        anchor,
+        departure.component_start..=departure.component_end,
+        next.component_start..=next.component_end,
+        Some(known),
+    );
+    Ok(point.and_then(|point| {
+        let direction = input.pens[next.component_end].direction;
+        let exceeded = point.subtype.is_none()
+            && finished[index + 1..]
+                .iter()
+                .chain(structure.segments.running.iter())
+                .take_while(|segment| segment.end.time <= known)
+                .any(|segment| {
+                    more_extreme(direction, segment.end.value, segment.start.value)
+                        && more_extreme(direction, segment.end.value, point.price)
+                });
+        (!exceeded).then_some((next.component_end, point))
+    }))
 }
 
 fn annotate_overlaps(points: &mut [Point]) {
@@ -1057,6 +1213,9 @@ fn decompose_points(input: &Inputs<'_>, zones: &[&PenZone]) -> Result<Vec<Point>
         decompose.third_points(zone, &zone.lifecycle.third_point_attempts)?;
     }
     decompose.third_buy_extensions(zones);
+    for (index, point) in decompose.pen_third_follow_ups() {
+        decompose.put(index, point);
+    }
     Ok(decompose.points.into_values().collect())
 }
 
@@ -1069,16 +1228,30 @@ pub(crate) fn build_points(
     let zones: Vec<_> = structure.zones.iter().collect();
     let mut points = decompose_points(&input, &zones)?;
 
+    // 笔级和线段级的后续点分开合并：同一笔端点上两个范围的点各自显示（维·、维·段）。
+    let mut pen_follow_ups = PointSet::new(&input, View::Maintain);
+    let mut segment_follow_ups = PointSet::new(&input, View::Maintain);
     for zone in zones.iter().copied() {
         if let Some(retained) = &zone.maintenance {
             let mut maintain = PointSet::new(&input, View::Maintain);
             maintain.third_points(zone, &retained.third_point_attempts)?;
+            for (index, point) in maintain.pen_third_follow_ups() {
+                pen_follow_ups.put(index, point);
+            }
             points.extend(maintain.points.into_values());
         }
         for event in zone.level_points() {
-            points.push(segment_point(&input, structure, zone, event)?);
+            let anchor = segment_point(&input, structure, zone, event)?;
+            if let Some((index, point)) =
+                segment_third_follow_up(&input, structure, event, &anchor)?
+            {
+                segment_follow_ups.put(index, point);
+            }
+            points.push(anchor);
         }
     }
+    points.extend(pen_follow_ups.points.into_values());
+    points.extend(segment_follow_ups.points.into_values());
 
     points.sort_by_key(|point| {
         (

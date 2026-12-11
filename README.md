@@ -114,7 +114,7 @@ tidemark-cli alert sz300017 --clear
 - `level_points` 列出线段确认的本级三类点及其时间和价格，无记录时为空数组。`maintain.reason` 为 `null` 表示仍在保留，为 `third_point` 表示出现本级三类点，为 `level_matched` 表示更新的中枢达到同级或接替维持。
 - `walks` 按时间给出趋势（`trend`）、盘整（`consolidation`）、无新中枢（`no_zone`）和从无新中枢段中切出的线段（`segment`）。线段、线段之后的一笔同时是大一级别的一笔时看成线段，带 `pen_as_segment: true`，这几段不立笔中枢。每段给出方向、起止时间和价格、是否完成（`completed`）及是否基于候选中枢（`forming`）。已成立中枢对应的走势，终点取同方向的极值，取值范围截至走势被打穿、下一段进入或最新一笔。多个候选并存时可在 `zones` 中查看，候选走势等分界确定后再列出。`walks[].zones` 引用中枢编号，无新中枢段及其切出的线段引用上一段走势的最后一个中枢。默认输出最近五段，可用 `--full` 查看完整走势和引用的中枢。较早的缓存要重算才会带上新字段。
 - `points` 按事件时间列出买卖点。默认取最近八个，`--full` 给出全部。买点的 `kind` 为 `buy1`、`buy2`、`buy3`、`buy2_like`、`buy_ext`，依次对应一买、二买、三买、类二买、中枢扩展买点。卖点为 `sell1`、`sell2`、`sell3`。
-- `view` 为同级别分解（`decompose`）或中枢维持（`maintain`）。中枢维持视角只列维持保留期间的笔级三类点和已记录的本级三类点。`zone` 引用中枢编号，`zone_level` 给出其级别，无参照中枢的点取 `zone: null` 和笔级 `zone_level: 1`。`scope` 为笔（`pen`）或线段（`segment`），后者用于本级三类点。`subtype` 仅在一类点标明趋势背驰（`trend`）、盘背（`consolidation`）或类盘背（`quasi`）。
+- `view` 为同级别分解（`decompose`）或中枢维持（`maintain`）。两个视角都列出各自三类点之后的二类点和一类点。中枢维持视角的三类点包括保留期间的笔级三类点和已记录的线段级三类点。`zone` 引用中枢编号，`zone_level` 给出其级别，无参照中枢的点取 `zone: null` 和笔级 `zone_level: 1`。`scope` 为笔（`pen`）或线段（`segment`），三类点之后的点沿用三类点的中枢和范围。`subtype` 仅在一类点标明趋势背驰（`trend`）、盘背（`consolidation`）或类盘背（`quasi`）。
 - `t` 和 `price` 是端点时间和价格。`confirmed_at` 是首次确认时间，候选取 `null`。`strength` 为强（`strong`）、标准（`standard`）或弱（`weak`）。`with` 列出同视角、同一端点的其他点类型。`failed_at` 记录三类点随后回入核心的时间，尚无回入或其他类型取 `null`。级别出错时 `points` 为空数组，原因见 `error`。
 
 历史行情缓存位于 `~/Library/Application Support/Tidemark/StructureData/v1/`，应用和命令行共用。命令行可用 `TIDEMARK_DATA_DIRECTORY` 指定单独的缓存根目录。只在手动触发时更新。日线使用通达信离线包里的单个成员，腾讯只补离线包尚未覆盖的日期。腾讯分钟线每次取最近 800 根，合并后保留更早的本地历史。指数保留原价，股票和有新浪除权资料的基金使用等比前复权。通达信自编指数的日线和分钟线取通达信行情服务器，不复权。
