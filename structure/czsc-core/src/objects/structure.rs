@@ -259,6 +259,7 @@ pub struct PenZoneLifecycle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PenZoneMaintenanceExit {
+    /// 出了第一个三类点（笔级或本级）就离开了旧中枢，之后回到核心也不恢复（用户 2026-12-10）。
     ThirdPoint,
     LevelMatched,
 }
@@ -286,8 +287,9 @@ pub struct PenZoneMaintenance {
     /// 最后一次相交的笔结束时间；保留后还没有相交时用进入保留的时间。
     pub end: DateTime<Utc>,
     pub extension_components: Vec<usize>,
+    /// 保留期间的笔级三类点；回试笔确认的第一个就在它的终点退出，末笔上的只是候选。
     pub third_point_attempts: Vec<PenZoneThirdPointAttempt>,
-    /// 保留期间出现的本级三类点。一旦出现，就在其回试线段终点退出。
+    /// 结束维持的那一笔同时给出的本级三类点；只有笔级三类点时为空。
     #[serde(default)]
     pub level_point: Option<PenZoneLevelPoint>,
 }

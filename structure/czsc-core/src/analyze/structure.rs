@@ -276,7 +276,8 @@ fn level_point(
 }
 
 /// 末中枢逐笔记下走势打穿、核心延伸和三类点。`now` 是当前笔的确认时间。
-fn advance_zone(zone: &mut PenZone, bis: &[BI], current: usize, now: DateTime<Utc>) {
+/// 当前笔给出回试笔已确认的三类点时返回真。
+fn advance_zone(zone: &mut PenZone, bis: &[BI], current: usize, now: DateTime<Utc>) -> bool {
     let pen = &bis[current];
     if zone.break_component.is_none()
         && zone
@@ -300,13 +301,15 @@ fn advance_zone(zone: &mut PenZone, bis: &[BI], current: usize, now: DateTime<Ut
             zone.extensions.push(extension);
         }
     }
-    if let Some(attempt) = zone_retest(zone.low, zone.high, bis, current, now) {
-        zone.lifecycle.termination_type = Some(attempt.kind);
-        zone.lifecycle.departure_component = Some(attempt.departure_component);
-        zone.lifecycle.retest_component = Some(attempt.retest_component);
-        zone.lifecycle.confirmation_time = Some(now);
-        zone.lifecycle.third_point_attempts.push(attempt);
-    }
+    let Some(attempt) = zone_retest(zone.low, zone.high, bis, current, now) else {
+        return false;
+    };
+    zone.lifecycle.termination_type = Some(attempt.kind);
+    zone.lifecycle.departure_component = Some(attempt.departure_component);
+    zone.lifecycle.retest_component = Some(attempt.retest_component);
+    zone.lifecycle.confirmation_time = Some(now);
+    zone.lifecycle.third_point_attempts.push(attempt);
+    bis[current].confirmed_at.is_some()
 }
 
 fn zone_retest(
@@ -333,15 +336,18 @@ fn zone_retest(
     Some(third_point_attempt(kind, current - 1, current, now))
 }
 
-fn advance_maintenance(zone: &mut PenZone, bis: &[BI], current: usize, now: DateTime<Utc>) {
+/// 记下保留期间的延伸和三类点；回试笔已确认的三类点出现时返回真，维持到此结束。
+fn advance_maintenance(zone: &mut PenZone, bis: &[BI], current: usize, now: DateTime<Utc>) -> bool {
     let maintenance = zone.maintenance.as_mut().expect("维持保留中的中枢有记录");
     if intersects(zone.low, zone.high, &bis[current]) {
         maintenance.extension_components.push(current);
         maintenance.end = bis[current].end_dt();
     }
-    if let Some(attempt) = zone_retest(zone.low, zone.high, bis, current, now) {
-        maintenance.third_point_attempts.push(attempt);
-    }
+    let Some(attempt) = zone_retest(zone.low, zone.high, bis, current, now) else {
+        return false;
+    };
+    maintenance.third_point_attempts.push(attempt);
+    bis[current].confirmed_at.is_some()
 }
 
 /// 同向出中枢前，任一笔越过进入笔起点就推翻候选（用户 2026-12-10）。
@@ -505,7 +511,8 @@ struct PenZoneState {
     candidates: Vec<ZoneCandidate>,
     retained: Option<RetainedZone>,
     latest_upgrade: Option<usize>,
-    latest_maintenance_ended: bool,
+    /// 末中枢最近的三类点（笔级或本级）之后还没有笔回到核心：已经离开，新中枢成立时不保留（用户 2026-12-10）。
+    latest_left: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -554,7 +561,7 @@ impl PenZoneState {
             candidates,
             retained,
             latest_upgrade,
-            latest_maintenance_ended,
+            latest_left,
         } = self;
         let now = pen_confirmation_time(&bis[current]);
         let pen_end = bis[current].end_dt();
@@ -571,25 +578,30 @@ impl PenZoneState {
                 zone.level_up = Some(pen_end);
                 holder.upgrade = None;
             }
-            advance_maintenance(zone, bis, current, now);
-            if let Some(point) = current_level_point(zone) {
+            let pen_third_point = advance_maintenance(zone, bis, current, now);
+            let level_point = current_level_point(zone);
+            if pen_third_point || level_point.is_some() {
                 let maintenance = zone.maintenance.as_mut().expect("维持保留中的中枢有记录");
                 maintenance.to = Some(pen_end);
                 maintenance.reason = Some(PenZoneMaintenanceExit::ThirdPoint);
-                maintenance.level_point = Some(point);
+                maintenance.level_point = level_point;
                 *retained = None;
             }
         }
         if let Some(zone) = zones.last_mut() {
-            if current > zone.component_end && current > zone.evidence.completion_component {
-                advance_zone(zone, bis, current, now);
+            if current > zone.component_end
+                && current > zone.evidence.completion_component
+                && advance_zone(zone, bis, current, now)
+            {
+                *latest_left = true;
             }
-            if *latest_maintenance_ended && intersects(zone.low, zone.high, &bis[current]) {
-                *latest_maintenance_ended = false;
+            // 三类点之后又回到核心，是末中枢在延伸，还没有离开。
+            if *latest_left && intersects(zone.low, zone.high, &bis[current]) {
+                *latest_left = false;
             }
             if let Some(point) = current_level_point(zone) {
                 zone.latest_level_points.push(point);
-                *latest_maintenance_ended = true;
+                *latest_left = true;
             }
         }
         if *latest_upgrade == Some(current)
@@ -727,7 +739,7 @@ impl PenZoneState {
             let overlaps_previous = zones.last().is_some_and(|previous| {
                 ranges_intersect(previous.low, previous.high, zone.low, zone.high)
             });
-            let retain_previous = !*latest_maintenance_ended
+            let retain_previous = !*latest_left
                 && zones.last().is_some_and(|previous| {
                     previous.level() > zone.level()
                         || (overlaps_previous
@@ -758,7 +770,8 @@ impl PenZoneState {
                 });
             }
             zone.latest_level_points.extend(current_level_point(&zone));
-            *latest_maintenance_ended = !zone.latest_level_points.is_empty();
+            *latest_left = !zone.latest_level_points.is_empty()
+                || (third_point && bis[current].confirmed_at.is_some());
             zones.push(zone);
         }
 
