@@ -261,7 +261,8 @@ pub struct PenZoneLifecycle {
 pub enum PenZoneMaintenanceExit {
     /// 出了第一个三类点（笔级或本级）就离开了旧中枢，之后回到核心也不恢复（用户 2026-12-10）。
     ThirdPoint,
-    LevelMatched,
+    /// 新中枢成立时它已经不在连续重叠里，或整段走势已经转向，维持不再看它（用户 2026-12-11）。
+    NewZone,
 }
 
 /// 2 级中枢由线段确认的三类点（用户 2026-12-09，课程 09.4、16.1）。

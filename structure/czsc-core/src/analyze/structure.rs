@@ -371,6 +371,8 @@ fn entry_undone(bis: &[BI], entry: usize) -> bool {
 struct ZoneCandidate {
     low: f64,
     high: f64,
+    /// 同一段走势中，建候选时用来判定核心分离的末中枢编号。
+    same_walk_zone: Option<usize>,
     /// 构件（首组三笔及之后与核心相交的笔）的最低价、最高价。
     bottom: f64,
     top: f64,
@@ -435,11 +437,17 @@ fn extension_of(
 /// 反向离开核心后继续等同向出中枢，直到进入笔起点被越过或形成新的反向核心（用户 2026-12-10）。
 fn step_candidate(
     candidate: &mut ZoneCandidate,
+    last_zone: Option<&PenZone>,
     bis: &[BI],
     current: usize,
     now: chrono::DateTime<chrono::Utc>,
 ) -> CandidateStep {
     let pen = &bis[current];
+    if last_zone.is_some_and(|zone| {
+        candidate.same_walk_zone == Some(zone.index) && intersects(zone.low, zone.high, pen)
+    }) {
+        return CandidateStep::Invalidated;
+    }
     let entry_direction = candidate.evidence.entry_direction;
     if pen.direction == entry_direction {
         let beyond = match entry_direction {
@@ -520,6 +528,45 @@ struct RetainedZone {
     index: usize,
     /// 进入保留时还是笔中枢，最终线段已经给出之后的升级笔。
     upgrade: Option<usize>,
+    /// 从开始维持或上次确认延续起，第一个反向中枢的进入笔。
+    first_opposite_entry: Option<usize>,
+}
+
+impl RetainedZone {
+    /// 相邻核心连续重叠时，看整段走势最开始的同向中枢（用户 2026-12-11）。
+    fn continues_with(&mut self, first: &PenZone, new_zone: &PenZone, bis: &[BI]) -> bool {
+        if !ranges_intersect(first.low, first.high, new_zone.low, new_zone.high) {
+            return false;
+        }
+        let direction = first.evidence.entry_direction;
+        if new_zone.evidence.entry_direction != direction {
+            self.first_opposite_entry
+                .get_or_insert(new_zone.evidence.entry_component);
+            return true;
+        }
+        let Some(opposite) = self.first_opposite_entry.take() else {
+            return true;
+        };
+        // Claude 的读法：反向中枢进入笔之后，须严格越过此前整段的同向极值，才算延续。
+        let before = &bis[first.evidence.entry_component..=opposite];
+        let after = &bis[opposite + 1..=new_zone.evidence.completion_component];
+        match direction {
+            Direction::Up => {
+                let high = before
+                    .iter()
+                    .map(component_high)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                after.iter().any(|pen| component_high(pen) > high)
+            }
+            Direction::Down => {
+                let low = before
+                    .iter()
+                    .map(component_low)
+                    .fold(f64::INFINITY, f64::min);
+                after.iter().any(|pen| component_low(pen) < low)
+            }
+        }
+    }
 }
 
 impl PenZoneState {
@@ -531,6 +578,7 @@ impl PenZoneState {
         state
     }
 
+    /// 新中枢成立时，核心不再连续重叠或整段走势已经转向，旧中枢的维持到这根笔结束。
     fn close_retained(
         zones: &mut [PenZone],
         retained: &mut Option<RetainedZone>,
@@ -542,7 +590,7 @@ impl PenZoneState {
                 .as_mut()
                 .expect("维持保留中的中枢有记录");
             maintenance.to = Some(time);
-            maintenance.reason = Some(PenZoneMaintenanceExit::LevelMatched);
+            maintenance.reason = Some(PenZoneMaintenanceExit::NewZone);
         }
     }
 
@@ -604,16 +652,15 @@ impl PenZoneState {
                 *latest_left = true;
             }
         }
+        // 有保留对象时末中枢不排升级（见下），这里升级的末中枢前面没有保留中的旧中枢。
         if *latest_upgrade == Some(current)
             && let Some(zone) = zones.last_mut()
         {
             zone.level_up = Some(pen_end);
             *latest_upgrade = None;
-            Self::close_retained(zones, retained, pen_end);
         }
 
         // 候选逐笔前进，出中枢即成立；同一根笔上有多个候选成立时取进入笔最早的。
-        // 首组三笔与更早待定核心的归属在创建时检查；后续笔回到老核心不妨碍本候选成立。
         let mut established = None;
         let mut pending = Vec::with_capacity(candidates.len());
         for mut candidate in candidates.drain(..) {
@@ -621,7 +668,7 @@ impl PenZoneState {
                 pending.push(candidate);
                 continue;
             }
-            match step_candidate(&mut candidate, bis, current, now) {
+            match step_candidate(&mut candidate, zones.last(), bis, current, now) {
                 CandidateStep::Pending => pending.push(candidate),
                 CandidateStep::Invalidated => {}
                 CandidateStep::Established { exit, third_point } => {
@@ -717,44 +764,26 @@ impl PenZoneState {
                 maintenance: None,
             };
             let previous_upgrade = *latest_upgrade;
-            let overlaps_retained = retained.is_some_and(|holder| {
-                let old = &zones[holder.index];
-                ranges_intersect(old.low, old.high, zone.low, zone.high)
-            });
-            *latest_upgrade = if overlaps_retained {
-                None
-            } else {
-                level_upgrade_pen(&zone, bis, segments)
-            };
+            *latest_upgrade = level_upgrade_pen(&zone, bis, segments);
             if let Some(index) = *latest_upgrade
                 && index <= current
             {
                 zone.level_up = Some(bis[index].end_dt());
                 *latest_upgrade = None;
             }
-            if retained.is_some_and(|holder| zone.level() >= zones[holder.index].level()) {
-                Self::close_retained(zones, retained, pen_end);
-            }
-            // 同一笔先处理级别追平，决定末中枢是否能接棒时只看尚未退出的保留。
             let overlaps_previous = zones.last().is_some_and(|previous| {
                 ranges_intersect(previous.low, previous.high, zone.low, zone.high)
             });
-            let retain_previous = !*latest_left
-                && zones.last().is_some_and(|previous| {
-                    previous.level() > zone.level()
-                        || (overlaps_previous
-                            && previous_upgrade.is_some()
-                            && zone.level() == 1
-                            && retained.is_none())
-                });
-            if retain_previous {
+            if let Some(holder) = retained.as_mut()
+                && (!overlaps_previous || !holder.continues_with(&zones[holder.index], &zone, bis))
+            {
                 Self::close_retained(zones, retained, pen_end);
             }
-            if retain_previous && let Some(previous) = zones.last_mut() {
-                // 同一批线段已经用于保留中枢，重叠的新中枢维持笔级，也不在保留结束后补排。
-                if overlaps_previous {
-                    *latest_upgrade = None;
-                }
+            if retained.is_none()
+                && overlaps_previous
+                && !*latest_left
+                && let Some(previous) = zones.last_mut()
+            {
                 previous.maintenance = Some(PenZoneMaintenance {
                     from: pen_end,
                     to: None,
@@ -767,7 +796,14 @@ impl PenZoneState {
                 *retained = Some(RetainedZone {
                     index: previous.index,
                     upgrade: previous_upgrade,
+                    first_opposite_entry: (previous.evidence.entry_direction
+                        != zone.evidence.entry_direction)
+                        .then_some(zone.evidence.entry_component),
                 });
+            }
+            // 进入或继续维持时，只取消新中枢尚未发生的升级。
+            if retained.is_some() {
+                *latest_upgrade = None;
             }
             zone.latest_level_points.extend(current_level_point(&zone));
             *latest_left = !zone.latest_level_points.is_empty()
@@ -775,7 +811,6 @@ impl PenZoneState {
             zones.push(zone);
         }
 
-        // 打穿后的新走势可以另立重叠中枢（课程 30.3）。此前仍要求独立核心和旧中枢的离开证据。
         let entry = current - 3;
         if entry_undone(bis, entry) {
             return;
@@ -783,24 +818,6 @@ impl PenZoneState {
         let Some(((low, high), evidence)) = pen_zone_seed(bis, entry + 1) else {
             return;
         };
-        if let Some(previous) = zones.last()
-            && !previous
-                .break_component
-                .is_some_and(|broken_at| entry >= broken_at)
-        {
-            let detached = low > previous.high || high < previous.low;
-            // Reusing the preceding departure is legitimate; reusing an
-            // in-core entry to manufacture a detached zone is not.
-            if !detached
-                || previous
-                    .lifecycle
-                    .third_point_attempts
-                    .iter()
-                    .all(|attempt| attempt.departure_component > entry)
-            {
-                return;
-            }
-        }
         let components = &bis[entry + 1..=entry + 3];
         let detached_from =
             |older: &ZoneCandidate| !ranges_intersect(older.low, older.high, low, high);
@@ -815,13 +832,50 @@ impl PenZoneState {
         if inside_older {
             return;
         }
-        // 分离的反向核心取代还没有同向离开笔的候选，首组三笔可以碰到旧核心（用户 2026-12-10）。
+        // 分离的反向新核心一旦形成，尚未同向离开的旧候选就作废（用户 2026-12-10）。
+        // 此后再判断新核心能否相对末中枢另立。
         candidates.retain(|older| {
             older.evidence.entry_direction == evidence.entry_direction || !detached_from(older)
         });
+
+        // 用户 2026-12-11：先按定义分解，再看相邻核心是否重叠、是否维持。
+        // 把末中枢出中枢后的反方向进入视为另一段走势，是 Claude 的读法，待用户确认。
+        let reverse_walk = zones.last().is_some_and(|previous| {
+            evidence.entry_direction != previous.evidence.entry_direction
+                && previous
+                    .evidence
+                    .exit_component
+                    .is_some_and(|exit| entry > exit)
+        });
+        // 其余情况在打穿之前要求独立核心和旧中枢的离开证据，
+        // 打穿之后的新走势可以另立重叠中枢（课程 30.3）。
+        let same_walk_zone = zones.last().filter(|previous| {
+            !reverse_walk
+                && previous
+                    .break_component
+                    .is_none_or(|broken_at| entry < broken_at)
+        });
+        if let Some(previous) = same_walk_zone {
+            let detached = low > previous.high || high < previous.low;
+            // 用户于 2026-12-11 指出瑞芯微 30 分的“趋势上 2 枢”画错了。Claude 按
+            // review/user-method.md 的现行读法补查：进入笔可复用旧离开笔，构件碰到旧核心算延伸。
+            if !detached
+                || previous
+                    .lifecycle
+                    .third_point_attempts
+                    .iter()
+                    .all(|attempt| attempt.departure_component > entry)
+                || components
+                    .iter()
+                    .any(|pen| intersects(previous.low, previous.high, pen))
+            {
+                return;
+            }
+        }
         candidates.push(ZoneCandidate {
             low,
             high,
+            same_walk_zone: same_walk_zone.map(|zone| zone.index),
             bottom: components
                 .iter()
                 .map(component_low)
