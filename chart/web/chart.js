@@ -201,6 +201,25 @@
     return { l: Math.min(x1, x2), r: Math.max(x1, x2), t: Math.min(y1, y2), b: Math.max(y1, y2) };
   }
 
+  // 系统中枢框的左边从进入笔穿进上下沿的位置画起，进入笔在框里的那一截也框进来（用户 2026-12-11）；
+  // 进入笔是终点落在中枢起点的那一笔，按画出来的线取交点，进入笔起点已在区间里就从起点画；找不到进入笔时从起点 K 线画
+  const entryPens = new WeakMap();
+  function entryPenOf(lv, z) {
+    let byEnd = entryPens.get(lv);
+    if (!byEnd) entryPens.set(lv, byEnd = new Map(lv.pens.map(p => [p.to.t, p])));
+    return byEnd.get(z.start);
+  }
+  function systemZoneXY(lv, z) {
+    const g = zoneXY(z);
+    const pen = g && entryPenOf(lv, z);
+    const line = pen && systemLine(pen.from, pen.to);
+    if (!line) return g;
+    const from = pen.from.price;
+    const edge = from < z.low ? yOf(z.low) : from > z.high ? yOf(z.high) : line.y1;
+    const share = line.y2 === line.y1 || edge == null ? 0 : clamp((edge - line.y1) / (line.y2 - line.y1), 0, 1);
+    return { ...g, l: Math.min(g.l, line.x1 + share * (line.x2 - line.x1)) };
+  }
+
   // 仍在维持的旧中枢：核心上下沿从分解链交接处往右延长，到退出维持为止；还在维持的延到最新一根 K 线
   function maintainXY(z) {
     const m = z.maintain;
@@ -362,7 +381,7 @@
       const tone = zoneTone(z);
       const number = state.showNumbers ? systemTag("zone", z) : null;
       const text = [number, z.level === 2 ? "高一级" : null].filter(Boolean).join(" ");
-      if (text) cornerPill(ctx, placed, zoneXY(z), text, tone.solid);
+      if (text) cornerPill(ctx, placed, systemZoneXY(lv, z), text, tone.solid);
       const m = z.maintain && !z.maintain.to ? maintainXY(z) : null;
       if (m) {
         const tail = [number, "维持中"].filter(Boolean).join(" ");
@@ -457,7 +476,7 @@
       for (const z of lv.zones) {
         const tone = zoneTone(z);
         maintainBand(ctx, maintainXY(z), tone);
-        box(ctx, zoneXY(z), z.forming ? tone.formingFill : tone.fill, z.level === 2 ? tone.bigLine : tone.line,
+        box(ctx, systemZoneXY(lv, z), z.forming ? tone.formingFill : tone.fill, z.level === 2 ? tone.bigLine : tone.line,
           z.forming ? [3, 3] : false, z.level === 2 ? 1.8 : 1);
       }
     }
