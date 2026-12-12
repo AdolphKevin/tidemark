@@ -103,16 +103,38 @@ pub(crate) struct Point {
 
 impl Point {
     pub(crate) fn to_json(&self, time: impl Fn(Time) -> String) -> Value {
-        json!({
+        let mut output = json!({
             "kind": self.kind, "view": self.view, "scope": self.scope, "subtype": self.subtype,
             "zone": self.zone.map(|zone| zone.id), "zone_level": self.zone.map_or(1, |zone| zone.level),
             "t": time(self.time), "price": self.price, "confirmed_at": self.confirmed_at.map(&time),
             "strength": self.strength, "with": self.with, "failed_at": self.failed_at.map(&time),
-        })
+        });
+        if let Some(Basis::Extension {
+            first_touch,
+            floor,
+            prior_high,
+            rebound,
+        }) = self.basis.first()
+        {
+            output["extension"] = json!({
+                "first_touch": time(*first_touch), "floor": floor, "prior_high": prior_high,
+                "rebound": rebound,
+            });
+        }
+        output
     }
 }
 
-// Keep the rule inputs available in Rust for diagnosis, outside the view schema.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Rebound {
+    BelowUpper,
+    AboveUpper,
+    TestHigh,
+    StrongBreakout,
+}
+
+// 诊断时保留各规则的依据。扩展买点另输出落点、前高和反弹情况。
 #[allow(
     dead_code,
     reason = "evidence is read when investigating an individual point"
@@ -140,12 +162,15 @@ enum Basis {
         first_three: [usize; 3],
         retest: usize,
     },
-    ThirdBuyFollowUp {
-        third: usize,
-        original_zone: i64,
-        original_high: f64,
-        first_three: [usize; 3],
+    Extension {
+        first_touch: Time,
+        floor: f64,
+        prior_high: f64,
+        rebound: Option<Rebound>,
+    },
+    AfterExtension {
         retest: usize,
+        upper: f64,
     },
     ThirdPen {
         zone: i64,
@@ -227,13 +252,19 @@ struct Fractal {
 }
 
 struct Inputs<'a> {
+    symbol: &'a str,
     bars: &'a [Bar],
     macd: &'a Macd,
     pens: Vec<Pen>,
 }
 
 impl<'a> Inputs<'a> {
-    fn new(bars: &'a [Bar], macd: &'a Macd, structure: &StructureAnalysis) -> Result<Self, String> {
+    fn new(
+        symbol: &'a str,
+        bars: &'a [Bar],
+        macd: &'a Macd,
+        structure: &StructureAnalysis,
+    ) -> Result<Self, String> {
         if [&macd.hist, &macd.dif, &macd.dea]
             .into_iter()
             .any(|series| {
@@ -284,7 +315,12 @@ impl<'a> Inputs<'a> {
                 Ok(pen)
             })
             .collect::<Result<_, String>>()?;
-        Ok(Self { bars, macd, pens })
+        Ok(Self {
+            symbol,
+            bars,
+            macd,
+            pens,
+        })
     }
 
     fn force_interval(&self, start: usize, end: usize) -> ForceInterval {
@@ -368,6 +404,54 @@ impl<'a> Inputs<'a> {
                 force,
             }],
         })
+    }
+
+    // 分钟线和日线都以此前最后一个交易日的收盘价为准。
+    // 10% 涨跌停价按分四舍五入。其余板块直接比较 10%，不套用主板的价格取整。
+    fn large_move(&self, index: usize, direction: Direction) -> bool {
+        let bar = &self.bars[index];
+        let date = bar.end.date();
+        let first_today = self.bars[..index].partition_point(|b| b.end.date() < date);
+        let Some(previous) = first_today.checked_sub(1).map(|i| self.bars[i].row.4) else {
+            return false;
+        };
+        let ten_percent_board = self.symbol.starts_with("sh60")
+            || self.symbol.starts_with("sz00")
+            || (self.symbol.starts_with("sz30") && bar.row.0.as_str() < "2020-08-24");
+        let (price, tenths) = match direction {
+            Direction::Down => (bar.row.3, 9.0),
+            Direction::Up => (bar.row.2, 11.0),
+        };
+        let mut boundary = previous * tenths / 10.0;
+        if ten_percent_board {
+            let cents = (previous * 100.0).round();
+            let rounded = (cents * tenths / 10.0).round();
+            if cents != rounded {
+                boundary = rounded / 100.0;
+            }
+        }
+        match direction {
+            Direction::Down => price <= boundary + 1e-9,
+            Direction::Up => price >= boundary - 1e-9,
+        }
+    }
+
+    fn rebound(&self, pen: Pen, upper: f64, prior_high: f64) -> Rebound {
+        let mut above = false;
+        for i in pen.start_bar + 1..=pen.end_bar {
+            let bar = &self.bars[i];
+            above |= bar.row.4 > upper;
+            if bar.row.2 > prior_high && self.large_move(i, Direction::Up) {
+                return Rebound::StrongBreakout;
+            }
+        }
+        if !above {
+            Rebound::BelowUpper
+        } else if pen.end >= prior_high {
+            Rebound::TestHigh
+        } else {
+            Rebound::AboveUpper
+        }
     }
 
     fn failure(&self, known: Time, zone: &PenZone, kind: Kind) -> Option<Time> {
@@ -711,53 +795,46 @@ impl<'a> PointSet<'a> {
                 continue;
             }
             let first_three = zone.evidence.first_three;
-            let seed_end = first_three[2];
-            let first_extension = first_pullback(pens, seed_end);
+            let index = first_three[2];
+            let candidate = pens[index];
             let rebound = pens[second.rebound].end;
             let tolerance = first.end.abs().max(rebound.abs()).max(1.0) * 1e-9;
-            for (kind, index) in [
-                (Kind::Buy2Like, Some(seed_end)),
-                (Kind::BuyExt, first_extension),
-            ] {
-                let Some(index) = index else { continue };
-                let candidate = pens[index];
-                if index <= second.pen
-                    || !is_component(zone, index)
-                    || candidate.direction != Direction::Down
-                    || !candidate.touches(zone)
-                    || candidate.end < first.end - tolerance
-                    || candidate.end > rebound + tolerance
-                {
-                    continue;
-                }
-                let Some(fractal_at) = candidate.fractal_at else {
-                    continue;
-                };
-                let strength =
-                    follow_up_strength(candidate.end, zone.low, pens[second.pen].end, tolerance);
-                let known = second
-                    .confirmed_at
-                    .max(zone.evidence.completion_time)
-                    .max(candidate.known)
-                    .max(fractal_at);
-                let point = self.pen_point(
-                    kind,
-                    index,
-                    Some(zone),
-                    pens[zone.evidence.completion_component]
-                        .completed
-                        .then_some(known),
-                    strength,
-                    Basis::SecondBuyFollowUp {
-                        first: second.first.pen,
-                        second: second.pen,
-                        rebound: second.rebound,
-                        first_three,
-                        retest: index,
-                    },
-                );
-                self.put(index, point);
+            if index <= second.pen
+                || !is_component(zone, index)
+                || candidate.direction != Direction::Down
+                || !candidate.touches(zone)
+                || candidate.end < first.end - tolerance
+                || candidate.end > rebound + tolerance
+            {
+                continue;
             }
+            let Some(fractal_at) = candidate.fractal_at else {
+                continue;
+            };
+            let strength =
+                follow_up_strength(candidate.end, zone.low, pens[second.pen].end, tolerance);
+            let known = second
+                .confirmed_at
+                .max(zone.evidence.completion_time)
+                .max(candidate.known)
+                .max(fractal_at);
+            let point = self.pen_point(
+                Kind::Buy2Like,
+                index,
+                Some(zone),
+                pens[zone.evidence.completion_component]
+                    .completed
+                    .then_some(known),
+                strength,
+                Basis::SecondBuyFollowUp {
+                    first: second.first.pen,
+                    second: second.pen,
+                    rebound: second.rebound,
+                    first_three,
+                    retest: index,
+                },
+            );
+            self.put(index, point);
         }
     }
 
@@ -848,66 +925,88 @@ impl<'a> PointSet<'a> {
             .collect()
     }
 
-    fn third_buy_extensions(&mut self, zones: &[&PenZone]) {
+    // 扩展买只认上涨中枢本身。先选第一次到下轨的笔，再做排除，不能顺延到第二次。
+    fn extension_points(&mut self, zone: &PenZone) {
+        if zone.evidence.direction != PenZoneDirection::Up {
+            return;
+        }
+        let (Some(exit), Some(floor)) = (zone.evidence.exit_component, zone.formation_far_end)
+        else {
+            return;
+        };
         let pens = &self.input.pens;
-        let rails: BTreeMap<_, _> = zones.iter().map(|zone| (zone.id(), zone.high)).collect();
-        for zone in zones.iter().copied() {
-            if zone.evidence.direction != PenZoneDirection::Up {
-                continue;
+        let Some(index) = (exit + 1..=zone.component_end)
+            .find(|&i| pens[i].direction == Direction::Down && pens[i].end <= zone.low)
+        else {
+            return;
+        };
+        let pen = pens[index];
+        if pen.end < floor || zone.break_component.is_some_and(|broken| broken <= index) {
+            return;
+        }
+        // 起点 K 线的低价可能发生在出中枢的高点之前，不能当作回踩。
+        let Some(touch) =
+            (pen.start_bar + 1..=pen.end_bar).find(|&i| self.input.bars[i].row.3 <= zone.low)
+        else {
+            return;
+        };
+        if [touch, pen.end_bar]
+            .into_iter()
+            .any(|i| self.input.large_move(i, Direction::Down))
+        {
+            return;
+        }
+
+        let prior_high = pens[zone.component_start..exit]
+            .iter()
+            .filter(|p| p.touches(zone))
+            .map(|p| p.start.max(p.end))
+            .fold(zone.high, f64::max);
+        let rebound = pens
+            .get(index + 1)
+            .map(|next| self.input.rebound(*next, zone.high, prior_high));
+        let confirmed = pen
+            .fractal_at
+            .filter(|_| pen.completed && pens[zone.evidence.completion_component].completed)
+            .map(|at| at.max(pen.known).max(zone.evidence.completion_time));
+        let point = self.pen_point(
+            Kind::BuyExt,
+            index,
+            Some(zone),
+            confirmed,
+            Strength::Standard,
+            Basis::Extension {
+                first_touch: self.input.bars[touch].end.and_utc(),
+                floor,
+                prior_high,
+                rebound,
+            },
+        );
+        self.put(index, point);
+
+        // 正在上涨、还没过上轨时不能提前判二卖。与三买后的二卖一样，等顶分型确认。
+        if rebound == Some(Rebound::BelowUpper)
+            && let Some(fractal_at) = pens[index + 1].fractal_at
+        {
+            let next = pens[index + 1];
+            let known = fractal_at
+                .max(next.known)
+                .max(confirmed.unwrap_or(pen.known));
+            if self.input.pen_exceeded_by(index + 1, known) {
+                return;
             }
-            let first_three = zone.evidence.first_three;
-            let Some(index) = first_pullback(pens, first_three[2]) else {
-                continue;
-            };
-            let candidate = pens[index];
-            if !is_component(zone, index) || !candidate.touches(zone) {
-                continue;
-            }
-            let Some(fractal_at) = candidate.fractal_at else {
-                continue;
-            };
-            for third in first_three {
-                let Some(anchor) = self.points.get(&(third, Kind::Buy3)) else {
-                    continue;
-                };
-                let (Some(third_at), Some(original)) = (anchor.confirmed_at, anchor.zone) else {
-                    continue;
-                };
-                let rail = rails[&original.id];
-                if original.id == zone.id() || candidate.end <= rail {
-                    continue;
-                }
-                let known = third_at
-                    .max(zone.evidence.completion_time)
-                    .max(candidate.known)
-                    .max(fractal_at);
-                let tolerance = anchor.price.abs().max(1.0) * 1e-9;
-                let strength = follow_up_strength(candidate.end, zone.low, anchor.price, tolerance);
-                let point = self.pen_point(
-                    Kind::BuyExt,
-                    index,
-                    Some(zone),
-                    pens[zone.evidence.completion_component]
-                        .completed
-                        .then_some(known),
-                    strength,
-                    Basis::ThirdBuyFollowUp {
-                        third,
-                        original_zone: original.id,
-                        original_high: rail,
-                        first_three,
-                        retest: index,
-                    },
-                );
-                let key = (index, point.kind);
-                if self.points.get(&key).is_none_or(|existing| {
-                    point
-                        .confirmed_at
-                        .is_some_and(|time| existing.confirmed_at.is_none_or(|old| time < old))
-                }) {
-                    self.points.insert(key, point);
-                }
-            }
+            let sell = self.pen_point(
+                Kind::Sell2,
+                index + 1,
+                Some(zone),
+                confirmed.map(|_| known),
+                Strength::Standard,
+                Basis::AfterExtension {
+                    retest: index,
+                    upper: zone.high,
+                },
+            );
+            self.put(index + 1, sell);
         }
     }
 }
@@ -927,10 +1026,6 @@ fn point_pen(pens: &[Pen], index: usize) -> Result<Pen, String> {
 
 fn is_component(zone: &PenZone, index: usize) -> bool {
     (zone.component_start..=zone.component_end).contains(&index)
-}
-
-fn first_pullback(pens: &[Pen], seed_end: usize) -> Option<usize> {
-    (seed_end + 1..pens.len()).find(|&i| pens[i].direction == Direction::Down)
 }
 
 fn second_strength(retained_ratio: f64) -> Strength {
@@ -1212,19 +1307,22 @@ fn decompose_points(input: &Inputs<'_>, zones: &[&PenZone]) -> Result<Vec<Point>
     for zone in zones {
         decompose.third_points(zone, &zone.lifecycle.third_point_attempts)?;
     }
-    decompose.third_buy_extensions(zones);
     for (index, point) in decompose.pen_third_follow_ups() {
         decompose.put(index, point);
+    }
+    for zone in zones {
+        decompose.extension_points(zone);
     }
     Ok(decompose.points.into_values().collect())
 }
 
 pub(crate) fn build_points(
+    symbol: &str,
     bars: &[Bar],
     macd: &Macd,
     structure: &StructureAnalysis,
 ) -> Result<Vec<Point>, String> {
-    let input = Inputs::new(bars, macd, structure)?;
+    let input = Inputs::new(symbol, bars, macd, structure)?;
     let zones: Vec<_> = structure.zones.iter().collect();
     let mut points = decompose_points(&input, &zones)?;
 

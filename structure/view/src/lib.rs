@@ -114,7 +114,7 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
     // 级别从大到小算，上一个级别的笔交给下一个级别，用来认出同时也是大级别一笔的笔。
     // 大一级别没算出来时不判；日线没有更大的级别。
     let mut higher: Vec<HigherLevelPen> = Vec::new();
-    for period in Period::ALL {
+    for (index, period) in Period::ALL.into_iter().enumerate() {
         let result = (|| {
             if let Some(error) = errors.remove(&period) {
                 return Err(error);
@@ -125,7 +125,18 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
             if let Some(steps) = steps.as_ref().map_err(String::clone)? {
                 forward_adjust(&mut bars, steps, input.precision)?;
             }
-            build_level(period, &input.symbol, requested_adjustment, bars, &higher)
+            let parent = index
+                .checked_sub(1)
+                .map(|i| Period::ALL[i])
+                .and_then(|p| levels.get_mut(p.key()).map(|level| (p, level)));
+            build_level(
+                period,
+                &input.symbol,
+                requested_adjustment,
+                bars,
+                &higher,
+                parent,
+            )
         })();
         let level = match result {
             Ok((level, pens)) => {
@@ -211,7 +222,7 @@ pub fn compute_level(
             end: window(pen.fx_b.dt),
         })
         .collect();
-    let points = points::build_points(bars, &indicators::macd(bars), &analysis)?
+    let points = points::build_points(&symbol, bars, &indicators::macd(bars), &analysis)?
         .iter()
         .map(|signal| signal.to_json(|value| period.format(value.naive_utc())))
         .collect();
@@ -222,6 +233,42 @@ pub fn compute_level(
     })
 }
 
+// 小一级别的走势与回踩笔的两个端点都对齐，才加强扩展买。只改变强度，不改变落点和确认时间。
+fn strengthen_extensions(
+    period: Period,
+    level: &mut Value,
+    pens: &[HigherLevelPen],
+    lower: &StructureAnalysis,
+) {
+    let Some(points) = level["points"].as_array_mut() else {
+        return;
+    };
+    for walk in lower.walks.iter().filter(|walk| {
+        walk.direction == Direction::Down
+            && walk.completed
+            && !walk.forming
+            && matches!(walk.kind, WalkKind::Consolidation | WalkKind::Trend)
+    }) {
+        let Some(pen) = pens.iter().find(|pen| {
+            pen.direction == Direction::Down
+                && pen.start.0 < walk.from.time
+                && walk.from.time <= pen.start.1
+                && pen.end.0 < walk.to.time
+                && walk.to.time <= pen.end.1
+        }) else {
+            continue;
+        };
+        let time = period.format(pen.end.1.naive_utc());
+        for point in points
+            .iter_mut()
+            .filter(|p| p["kind"] == "buy_ext" && p["t"] == time)
+        {
+            point["strength"] = json!("strong");
+            point["extension"]["lower_walk"] = json!(walk.kind);
+        }
+    }
+}
+
 /// 返回这个级别的页面数据，以及它的笔，供小一级别判断。
 fn build_level(
     period: Period,
@@ -229,12 +276,16 @@ fn build_level(
     adjustment: &str,
     bars: Vec<Bar>,
     higher: &[HigherLevelPen],
+    parent: Option<(Period, &mut Value)>,
 ) -> Result<(Value, Vec<HigherLevelPen>), String> {
     let LevelStructure {
         analysis,
         pens: own_pens,
         points,
     } = compute_level(period, symbol, &bars, higher)?;
+    if let Some((parent_period, level)) = parent {
+        strengthen_extensions(parent_period, level, higher, &analysis);
+    }
 
     let time = |value: chrono::DateTime<chrono::Utc>| period.format(value.naive_utc());
     let point = |dt, price| json!({"t": time(dt), "price": price});
@@ -433,6 +484,9 @@ pub unsafe extern "C" fn tidemark_structure_free(output: *mut c_char) {
         drop(unsafe { CString::from_raw(output) });
     }
 }
+
+#[cfg(test)]
+mod extension_cases;
 
 #[cfg(test)]
 mod tests {
