@@ -1,11 +1,12 @@
 ---
 title: "三类点之后：不新高是二卖，新高背驰是一卖；三卖反之"
-scope: ["self:structure/view/src/points.rs", "self:README.md"]
+scope: ["self:structure/view/src/points.rs", "self:structure/view/src/follow_up_cases.rs", "self:review/user-method.md", "self:README.md"]
 source: ["self:review/user-method.md"]
+verified: {"self": {"commit": "e0994cf893a4ed0e0e7f1bd2b1c1af2d24942ed0", "date": "2026-12-12"}}
 status: "accepted"
-tags: ["三类点", "三买", "三卖", "二卖", "二买", "一卖", "一买", "离开段", "不新高", "不新低", "新高背驰", "类盘背", "金种子酒"]
-symbols: ["point_after_third", "pen_third_follow_ups", "segment_third_follow_up", "Basis::AfterThird", "pen_exceeded_by", "second_strength"]
-related: ["decisions/2026-12-09-dual-view-structure.md", "decisions/2026-12-10-landing-replay.md", "decisions/2026-12-10-zone-entry-origin-opposite-core.md"]
+tags: ["三类点", "三买", "三卖", "二卖", "二买", "一卖", "一买", "离开段", "不新高", "不新低", "新高背驰", "类盘背", "金种子酒", "拓维信息", "二买兼三买", "类二买"]
+symbols: ["point_after_third", "pen_third_follow_ups", "segment_third_follow_up", "Basis::AfterThird", "pen_exceeded_by", "second_strength", "decompose_points", "second_points", "second_like_points"]
+related: ["decisions/2026-12-09-dual-view-structure.md", "decisions/2026-12-10-landing-replay.md", "decisions/2026-12-10-zone-entry-origin-opposite-core.md", "lessons/2026-12-12-confirmed-first-points.md"]
 ---
 # 三类点之后：不新高是二卖，新高背驰是一卖；三卖反之
 
@@ -18,6 +19,7 @@ related: ["decisions/2026-12-09-dual-view-structure.md", "decisions/2026-12-10-l
 - 点跟着三类点的视角、范围和中枢：分解视角的三类点出分解视角的点，维持视角（含线段级本级三类点）出维持视角的点。线段级要等 N 线段完成并确认才标。笔级和线段级的后续点分开合并，同一端点上各自显示。
 - 三类点之后回到核心（`failed_at`）不撤后续点：N 的终点在回到核心之前，确认可以晚于回到核心。
 - 原有 `zone_comparisons` 里带回试的类盘背比较保留：它不依赖已记录的三类点，与新规则在同一端点重合时按 `put` 合并。
+- 用户 2026-12-12 指出拓维信息 30 分钟 B35 应为二买兼三买，B37 应为类二买。同级别分解先合并普通背驰和三类点之后的背驰，再从每个已确认的一类点判断一次二类点。二买继续参与首个上涨中枢的类二买判断，方向相反时一卖继续判断二卖。三类点直接产生的二类点仍在原有二类点之后合并。维持视角和线段级的点不混入分解视角。
 
 金种子酒 30 分（2026-12-10 收盘）新增二买 6.81（10-09）、二卖 7.99（11-06）、二买 6.28（11-26），原有的点不变。
 

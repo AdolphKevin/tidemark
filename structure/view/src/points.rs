@@ -512,14 +512,14 @@ fn more_extreme(direction: Direction, price: f64, boundary: f64) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct First<'a> {
+struct First {
     pen: usize,
-    zone: Option<&'a PenZone>,
+    zone: Option<ZoneReference>,
     confirmed_at: Time,
 }
 
-struct Second<'a> {
-    first: First<'a>,
+struct Second {
+    first: First,
     rebound: usize,
     pen: usize,
     confirmed_at: Time,
@@ -552,7 +552,7 @@ impl<'a> PointSet<'a> {
         &self,
         kind: Kind,
         index: usize,
-        zone: Option<&PenZone>,
+        zone: Option<ZoneReference>,
         confirmed_at: Option<Time>,
         strength: Strength,
         basis: Basis,
@@ -562,7 +562,7 @@ impl<'a> PointSet<'a> {
             kind,
             view: self.view,
             scope: Scope::Pen,
-            zone: zone.map(zone_reference),
+            zone,
             subtype: None,
             time: pen.time,
             price: pen.end,
@@ -597,10 +597,9 @@ impl<'a> PointSet<'a> {
         }
     }
 
-    fn first_points(&mut self, zones: &[&'a PenZone], end: usize) -> Vec<First<'a>> {
+    fn first_points(&mut self, zones: &[&PenZone]) {
         let pens = &self.input.pens;
-        let mut first = Vec::new();
-        for index in 2..end {
+        for index in 2..pens.len() {
             let pen = pens[index];
             let visible: Vec<_> = zones
                 .iter()
@@ -667,7 +666,7 @@ impl<'a> PointSet<'a> {
                 let mut point = self.pen_point(
                     kind,
                     index,
-                    zone,
+                    zone.map(zone_reference),
                     confirmed,
                     strength,
                     Basis::Divergence {
@@ -679,22 +678,29 @@ impl<'a> PointSet<'a> {
                     },
                 );
                 point.subtype = Some(comparison.subtype);
-                if let Some(confirmed_at) = point.confirmed_at {
-                    first.push(First {
-                        pen: index,
-                        zone,
-                        confirmed_at,
-                    });
-                }
                 self.put(index, point);
                 break;
             }
         }
-        first
     }
 
-    fn second_points(&mut self, first_points: Vec<First<'a>>) -> Vec<Second<'a>> {
+    fn second_points(&mut self) -> Vec<Second> {
         let pens = &self.input.pens;
+        // 普通背驰和三类点后的背驰可能落在同一笔。合并后只从已确认的一类点接着判一次。
+        let first_points: Vec<_> = self
+            .points
+            .iter()
+            .filter_map(|(&(pen, kind), point)| {
+                if !matches!(kind, Kind::Buy1 | Kind::Sell1) {
+                    return None;
+                }
+                Some(First {
+                    pen,
+                    zone: point.zone,
+                    confirmed_at: point.confirmed_at?,
+                })
+            })
+            .collect();
         let mut second = Vec::new();
         for first in first_points {
             let origin = pens[first.pen];
@@ -753,7 +759,7 @@ impl<'a> PointSet<'a> {
                 Some(confirmed_at),
                 strength,
                 Basis::Second {
-                    zone: first.zone.map(zone_reference),
+                    zone: first.zone,
                     first: first.pen,
                     rebound,
                     retest: index,
@@ -773,7 +779,7 @@ impl<'a> PointSet<'a> {
         second
     }
 
-    fn second_like_points(&mut self, zones: &[&PenZone], seconds: Vec<Second<'_>>) {
+    fn second_like_points(&mut self, zones: &[&PenZone], seconds: Vec<Second>) {
         let pens = &self.input.pens;
         for second in seconds {
             let first = pens[second.first.pen];
@@ -821,7 +827,7 @@ impl<'a> PointSet<'a> {
             let point = self.pen_point(
                 Kind::Buy2Like,
                 index,
-                Some(zone),
+                Some(zone_reference(zone)),
                 pens[zone.evidence.completion_component]
                     .completed
                     .then_some(known),
@@ -874,7 +880,7 @@ impl<'a> PointSet<'a> {
             let mut point = self.pen_point(
                 kind,
                 index,
-                Some(zone),
+                Some(zone_reference(zone)),
                 (attempt.state == ThirdPointState::Confirmed && resolved).then_some(known),
                 Strength::Standard,
                 Basis::ThirdPen {
@@ -972,7 +978,7 @@ impl<'a> PointSet<'a> {
         let point = self.pen_point(
             Kind::BuyExt,
             index,
-            Some(zone),
+            Some(zone_reference(zone)),
             confirmed,
             Strength::Standard,
             Basis::Extension {
@@ -998,7 +1004,7 @@ impl<'a> PointSet<'a> {
             let sell = self.pen_point(
                 Kind::Sell2,
                 index + 1,
-                Some(zone),
+                Some(zone_reference(zone)),
                 confirmed.map(|_| known),
                 Strength::Standard,
                 Basis::AfterExtension {
@@ -1301,13 +1307,22 @@ fn annotate_overlaps(points: &mut [Point]) {
 
 fn decompose_points(input: &Inputs<'_>, zones: &[&PenZone]) -> Result<Vec<Point>, String> {
     let mut decompose = PointSet::new(input, View::Decompose);
-    let first = decompose.first_points(zones, input.pens.len());
-    let second = decompose.second_points(first);
-    decompose.second_like_points(zones, second);
+    decompose.first_points(zones);
     for zone in zones {
         decompose.third_points(zone, &zone.lifecycle.third_point_attempts)?;
     }
+    // 三卖后的一买、三买后的一卖也能接出二类点。直接由三类点产生的二类点仍按原顺序合并。
+    let mut direct_seconds = Vec::new();
     for (index, point) in decompose.pen_third_follow_ups() {
+        if matches!(point.kind, Kind::Buy1 | Kind::Sell1) {
+            decompose.put(index, point);
+        } else {
+            direct_seconds.push((index, point));
+        }
+    }
+    let second = decompose.second_points();
+    decompose.second_like_points(zones, second);
+    for (index, point) in direct_seconds {
         decompose.put(index, point);
     }
     for zone in zones {

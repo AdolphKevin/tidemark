@@ -489,6 +489,9 @@ pub unsafe extern "C" fn tidemark_structure_free(output: *mut c_char) {
 mod extension_cases;
 
 #[cfg(test)]
+mod follow_up_cases;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
