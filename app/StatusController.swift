@@ -303,16 +303,14 @@ final class StatusController: NSObject, NSMenuDelegate {
         NSAttributedString(string: string, attributes: [.font: barFont, .foregroundColor: color])
     }
 
-    /// 自选管理窗口里数字的颜色；nil 表示用默认的文字颜色。窗口不透明，文字颜色看得清；下拉菜单改用色块（见 chip）。
-    private func color(for direction: Direction) -> NSColor? {
-        guard let tint = TickerFormat.tint(direction, style: settings.colorStyle) else { return nil }
-        return Palette.of(settings.colorStyle).color(for: tint)
+    /// 带涨跌意思的数做成色块时的底色，按配色；不分涨跌的配色和平盘用灰色块。下拉菜单和自选管理窗口共用。
+    private func chipFill(for direction: Direction) -> NSColor {
+        Palette.of(settings.colorStyle).chipFill(for: TickerFormat.tint(direction, style: settings.colorStyle))
     }
 
-    /// 下拉菜单里带涨跌意思的数做成色块，颜色按配色；不分涨跌的配色和平盘用灰色块。
+    /// 下拉菜单里带涨跌意思的数做成色块。
     private func chip(_ text: String, _ direction: Direction, minWidth: CGFloat = 0) -> NSAttributedString {
-        let fill = Palette.of(settings.colorStyle).chipFill(for: TickerFormat.tint(direction, style: settings.colorStyle))
-        return MenuChip.attachment(text, fill: fill, minWidth: minWidth, alignedTo: rowFont)
+        MenuChip.attachment(text, fill: chipFill(for: direction), minWidth: minWidth, alignedTo: rowFont)
     }
 
     // MARK: - 下拉菜单
@@ -618,7 +616,7 @@ final class StatusController: NSObject, NSMenuDelegate {
                 load: { [weak self] in self?.settings.watchlist ?? [] },
                 loadGroups: { [weak self] in self?.settings.watchlistGroups ?? WatchlistGroups() },
                 quote: { [weak self] symbol in self?.quotes[symbol] },
-                tint: { [weak self] direction in self?.color(for: direction) },
+                chipFill: { [weak self] direction in self?.chipFill(for: direction) ?? .gray },
                 save: { [weak self] list, refetch in self?.saveWatchlist(list, refetch: refetch) },
                 saveGroups: { [weak self] groups in self?.saveGroups(groups) },
                 recompute: { [weak self] symbols in self?.recomputeStructures(symbols) },

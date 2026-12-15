@@ -7,7 +7,8 @@ struct WatchlistAccess {
     let load: () -> [Security]
     let loadGroups: () -> WatchlistGroups
     let quote: (String) -> Quote?
-    let tint: (Direction) -> NSColor?
+    /// 涨跌幅色块的底色，和下拉菜单同一组（见 Palette.chipFill）。
+    let chipFill: (Direction) -> NSColor
     let save: (_ list: [Security], _ refetch: Bool) -> Void
     let saveGroups: (WatchlistGroups) -> Void
     let recompute: (Set<String>) -> Void
@@ -159,10 +160,10 @@ final class WatchlistModel: ObservableObject {
         quotesVersion += 1
     }
 
-    /// 列表里显示的现价和涨跌幅，没取到时为「--」；颜色和下拉菜单一致，nil 表示不着色。
-    func priceLine(_ symbol: String) -> (text: String, color: NSColor?) {
-        let quote = access.quote(symbol)
-        return (TickerFormat.priceAndPercent(quote), access.tint(quote?.direction ?? .flat))
+    /// 列表里显示的现价、涨跌幅和涨跌幅色块的颜色，和下拉菜单一致；停牌、未取到现价时为 nil。
+    func priceLine(_ symbol: String) -> (price: String, percent: String, fill: NSColor)? {
+        guard let quote = access.quote(symbol), quote.hasPrice else { return nil }
+        return (quote.price, TickerFormat.percent(quote.changePercent), access.chipFill(quote.direction))
     }
 
     /// 最近一次取到的现价；停牌、未取到时为 nil。
@@ -592,12 +593,13 @@ struct WatchlistView: View {
                 }
             }
             Spacer(minLength: 8)
-            priceText(item.symbol)
+            // 提醒价写在现价左边：长短不一，放在右边会把各行的涨跌幅色块挤得对不齐。
             if let summary = item.alertSummary {
                 Text(summary)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
+            priceText(item.symbol)
             Button {
                 editingAlert = item.symbol
             } label: {
@@ -635,11 +637,24 @@ struct WatchlistView: View {
         }
     }
 
+    /// 现价用文字颜色，涨跌幅放进和下拉菜单同一张的实心色块（见 MenuChip）；色块一样宽，各行上下对齐。
+    /// 没有现价时写「--」，色块的位置空着。
     private func priceText(_ symbol: String) -> some View {
-        let line = model.priceLine(symbol)
-        return Text(line.text)
-            .font(.callout.monospacedDigit())
-            .foregroundStyle(line.color.map { Color(nsColor: $0) } ?? .primary)
+        HStack(spacing: 6) {
+            if let line = model.priceLine(symbol) {
+                Text(line.price)
+                    .font(.callout.monospacedDigit())
+                Image(nsImage: MenuChip.image(line.percent, fill: line.fill, minWidth: MenuChip.percentWidth))
+                    .accessibilityLabel(line.percent)
+            } else {
+                Text("--")
+                    .font(.callout.monospacedDigit())
+                Color.clear
+                    .frame(width: MenuChip.percentWidth, height: MenuChip.height)
+            }
+        }
+        // 窄的时候让名称和提醒价让位，现价不折行。
+        .fixedSize()
     }
 }
 
