@@ -285,6 +285,19 @@ func beijing(_ text: String) -> Date {
     func nextRefresh(now: String, expected: String) {
         #expect(MarketClock.nextRefresh(after: beijing(now), interval: 3) == beijing(expected))
     }
+
+    // 需求（用户 2026-12-13）：收盘后 2 分钟补一次自选的分钟线。
+    @Test(arguments: [
+        ("2026-12-07 10:00:00", "2026-12-07 15:02:00"),
+        ("2026-12-07 15:01:59", "2026-12-07 15:02:00"),
+        ("2026-12-07 15:02:00", "2026-12-08 15:02:00"),
+        ("2026-12-11 15:02:00", "2026-12-14 15:02:00"),  // 周五补完到下周一
+        ("2026-12-12 10:00:00", "2026-12-14 15:02:00"),  // 周六
+        ("2026-12-13 23:00:00", "2026-12-14 15:02:00"),  // 周日
+    ])
+    func nextBarsUpdate(now: String, expected: String) {
+        #expect(MarketClock.nextBarsUpdate(after: beijing(now)) == beijing(expected))
+    }
 }
 
 

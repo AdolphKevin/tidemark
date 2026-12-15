@@ -139,6 +139,20 @@ public enum MarketClock {
         return nextSessionStart(after: now)
     }
 
+    /// 收盘后隔这么久补一次自选的分钟线（用户 2026-12-13：收盘后多取 2 分钟）。
+    public static let barsUpdateDelay: TimeInterval = 120
+
+    /// 下一次补分钟线的时刻：工作日下午收盘后 barsUpdateDelay。不识别节假日，节假日取回来的还是原来那些 K 线。
+    public static func nextBarsUpdate(after now: Date) -> Date {
+        let today = calendar.startOfDay(for: now)
+        for offset in 0...7 {
+            guard let day = calendar.date(byAdding: .day, value: offset, to: today), isWeekday(day) else { continue }
+            let time = at(sessions[sessions.count - 1].end, on: day).addingTimeInterval(barsUpdateDelay)
+            if time > now { return time }
+        }
+        return now.addingTimeInterval(3600)
+    }
+
     public static func nextSessionStart(after now: Date) -> Date {
         let today = calendar.startOfDay(for: now)
         for offset in 0...7 {

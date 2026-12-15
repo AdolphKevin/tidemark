@@ -18,17 +18,16 @@ public final class StructureService: Sendable {
             throw StructureError("代码 \(symbol) 没有 K 线来源")
         }
 
-        await Self.refreshQueue.acquire()
-        do {
-            let view = try await cache.withRefreshLock {
-                try await refresh(source, name: name)
-            }
-            await Self.refreshQueue.release()
-            return view
-        } catch {
-            await Self.refreshQueue.release()
-            throw error
+        return try await serialized { try await refresh(source, name: name) }
+    }
+
+    /// 把分钟线取回来并入缓存，不算结构，也不动上次算好的结构。
+    /// 分钟线只能取到最近 800 根，隔久了不取就接不上；日线随时能取全，不在这里补。
+    public func updateBars(symbol: String) async throws {
+        guard let source = Source(symbol) else {
+            throw StructureError("代码 \(symbol) 没有 K 线来源")
         }
+        try await serialized { try await fetchMinutes(source) }
     }
 
     /// Returns the last view from disk without accessing the network.
@@ -108,6 +107,47 @@ public final class StructureService: Sendable {
     private struct ViewStatus: Decodable {
         struct Level: Decodable { let error: String? }
         let levels: [String: Level]
+    }
+
+    /// 同一时间只有一处在更新缓存：进程内排队，进程间用文件锁。
+    private func serialized<T>(_ operation: () async throws -> T) async throws -> T {
+        await Self.refreshQueue.acquire()
+        do {
+            let value = try await cache.withRefreshLock(operation)
+            await Self.refreshQueue.release()
+            return value
+        } catch {
+            await Self.refreshQueue.release()
+            throw error
+        }
+    }
+
+    private func fetchMinutes(_ source: Source) async throws {
+        let http = MarketHTTP()
+        defer { http.session.finishTasksAndInvalidate() }
+        let tencent = TencentBars(http: http)
+        let now = Date()
+        let marketTime = MarketTime.isoMinute(now)
+        var failure: Error?
+        for period in Period.allCases where period != .daily {
+            try Task.checkCancellation()
+            do {
+                let observed = MarketTime.latestClose(period, at: now)
+                switch source {
+                case .securities(let instrument):
+                    _ = try await minutes(instrument, period: period, tencent: tencent,
+                                          through: observed, marketTime: marketTime)
+                case .tdxIndex(let index):
+                    _ = try await indexBars(index, period: period, through: observed)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // 一个级别没取到不耽误其余级别，最后报第一个原因。
+                failure = failure ?? error
+            }
+        }
+        if let failure { throw failure }
     }
 
     private func refresh(_ source: Source, name: String) async throws -> Data {
@@ -226,7 +266,7 @@ public final class StructureService: Sendable {
         let incoming = try RustStructure.prepare(window.bars, period: period, marketTime: marketTime)
         guard !incoming.isEmpty else { throw StructureError("腾讯没有返回已收盘的分钟线") }
 
-        let merged = Window(bars: merging(previous?.bars ?? [], with: incoming), name: window.name ?? previous?.name)
+        let merged = Window(bars: Self.merging(previous?.bars ?? [], with: incoming), name: window.name ?? previous?.name)
         try cache.write(merged, as: key)
         return merged
     }
@@ -239,12 +279,16 @@ public final class StructureService: Sendable {
         let marketTime = period == .daily ? through + " 15:00" : through
         let incoming = try RustStructure.prepare(raw, period: period, marketTime: marketTime)
         guard !incoming.isEmpty else { throw StructureError("通达信行情服务器没有返回已收盘的 K 线") }
-        let merged = Window(bars: merging(previous?.bars ?? [], with: incoming), name: index.name)
+        let merged = Window(bars: Self.merging(previous?.bars ?? [], with: incoming), name: index.name)
         try cache.write(merged, as: key)
         return merged
     }
 
-    private func merging(_ previous: [Bar], with incoming: [Bar]) -> [Bar] {
+    /// 新取的一段和本地历史有重叠才接上，重叠的部分用新取的。
+    /// 接不上说明中间断了档：之前的历史不再用，只留新取的这一段（用户 2026-12-13）。
+    static func merging(_ previous: [Bar], with incoming: [Bar]) -> [Bar] {
+        guard let first = incoming.first else { return previous }
+        guard let last = previous.last, last.time >= first.time else { return incoming }
         var bars: [String: Bar] = [:]
         for bar in previous { bars[bar.time] = bar }
         for bar in incoming { bars[bar.time] = bar }

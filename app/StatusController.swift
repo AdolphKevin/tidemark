@@ -35,6 +35,10 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var menuIsOpen = false
     private let notifier = Notifier()
     private let structures = StructureCenter()
+    private var barsTimer: Timer?
+    private var barsTask: Task<Void, Never>?
+    /// 下一次该补分钟线的时刻；nil 表示这次启动后还没补成过。
+    private var barsDue: Date?
     private var structureWindows: [String: StructureWindowController] = [:]
     private var monitor = AlertMonitor()
     /// 隐藏行情期间触发的提醒，等重新显示时再发。
@@ -80,6 +84,7 @@ final class StatusController: NSObject, NSMenuDelegate {
             name: WatchlistSync.changedNotification(domain: Bundle.main.bundleIdentifier ?? WatchlistSync.domain),
             object: nil)
         refresh()
+        updateBarsIfDue()
     }
 
     /// tidemark-cli 改了自选（比如写入到价提醒）之后，菜单和打开着的自选管理窗口重新读一遍。
@@ -236,6 +241,29 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     @objc private func systemDidWake() {
         refresh()
+        updateBarsIfDue()
+    }
+
+    /// 收盘后 2 分钟把自选的分钟线取回来并入缓存，只取数、不算结构（用户 2026-12-13）。
+    /// 分钟线只能取到最近 800 根，靠每天接一次把历史延续下去。启动时先补一次；
+    /// 睡眠时错过的，唤醒后补；没取全的不记成已补，下次启动、唤醒或收盘后再取。
+    private func updateBarsIfDue() {
+        barsTimer?.invalidate()
+        let now = Date()
+        let next = MarketClock.nextBarsUpdate(after: now)
+        if barsTask == nil, barsDue.map({ now >= $0 }) ?? true {
+            let list = settings.watchlist
+            barsTask = Task { [weak self] in
+                guard let complete = await self?.structures.updateBars(list) else { return }
+                self?.barsTask = nil
+                if complete { self?.barsDue = next }
+            }
+        }
+        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.updateBarsIfDue() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        barsTimer = timer
     }
 
     // MARK: - 菜单栏

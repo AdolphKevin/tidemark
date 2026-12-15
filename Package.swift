@@ -36,6 +36,7 @@ let appSources = [
 let testSources = [
     "alerts/tests/AlertTests.swift",
     "app/tests/ShortcutTests.swift",
+    "bars/tests/BarHistoryTests.swift",
     "quotes/tests/MarketTests.swift",
     "quotes/tests/TdxTests.swift",
     "quotes/tests/TidemarkCoreTests.swift",

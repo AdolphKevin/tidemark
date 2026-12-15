@@ -74,6 +74,24 @@ final class StructureCenter {
         return try await Task.detached { try await service.live(symbol: symbol, level: level, view: view) }.value
     }
 
+    /// 把这些票的分钟线取回来并入缓存，一只一只取；不算结构，不发通知。
+    /// 正在重算的票跳过（重算自己会取）。返回是否每一只都取成了。
+    func updateBars(_ securities: [Security]) async -> Bool {
+        let service = self.service
+        var complete = true
+        var seen = Set<String>()
+        for security in securities where Self.supports(security.symbol) && seen.insert(security.symbol).inserted {
+            let symbol = security.symbol
+            if isComputing(symbol) { continue }
+            do {
+                try await Task.detached { try await service.updateBars(symbol: symbol) }.value
+            } catch {
+                complete = false
+            }
+        }
+        return complete
+    }
+
     /// 在后台排队重算这些票（不支持结构的跳过，已在队列里的不重复排）。
     func enqueue(_ securities: [Security]) {
         let waiting = Set(queue.map(\.symbol))
