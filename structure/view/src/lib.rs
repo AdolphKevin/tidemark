@@ -19,7 +19,7 @@ use czsc_core::{
         structure::{PenZoneDirection, WalkKind},
     },
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tidemark_bars::{
     Bar, DailyLink, MinuteInput, Period, Rights, Row, ThreeDayLowInput, adjustment_steps,
@@ -27,10 +27,18 @@ use tidemark_bars::{
     three_day_low,
 };
 
+#[derive(Deserialize, Serialize)]
+struct BarGap {
+    before: String,
+    after: String,
+}
+
 #[derive(Deserialize, Default)]
 struct LevelInput {
     #[serde(default)]
     bars: Vec<Row>,
+    #[serde(default)]
+    gaps: Vec<BarGap>,
     error: Option<String>,
 }
 
@@ -51,6 +59,7 @@ struct LiveInput {
     period: Period,
     /// The level's bars from the last computed view, already adjusted.
     bars: Vec<Row>,
+    calc_from: Option<String>,
     /// Latest raw bars from the provider, the forming bar included.
     tail: Vec<Row>,
     rights: Option<Rights>,
@@ -64,7 +73,31 @@ struct PrepareInput {
     market_time: String,
 }
 
-fn build_view(input: ViewInput) -> Result<Value, String> {
+const INVALID_GAP: &str = "断档记录和 K 线对不上";
+
+/// 实时更新和回放都按保存的起点截取，旧结构没有这个字段。
+pub fn calculation_start(bars: &[Bar], calc_from: Option<&str>) -> Result<usize, String> {
+    match calc_from {
+        None => Ok(0),
+        Some(time) => bars
+            .binary_search_by(|bar| bar.row.0.as_str().cmp(time))
+            .map_err(|_| INVALID_GAP.to_owned()),
+    }
+}
+
+fn start_after_gaps(bars: &[Bar], gaps: &[BarGap]) -> Result<usize, String> {
+    let mut start = 0;
+    for gap in gaps {
+        let after = calculation_start(bars, Some(&gap.after))?;
+        if after <= start || bars[after - 1].row.0 != gap.before {
+            return Err(INVALID_GAP.into());
+        }
+        start = after;
+    }
+    Ok(start)
+}
+
+fn build_view(mut input: ViewInput) -> Result<Value, String> {
     let cutoff = parse_cutoff(&input.market_time)?;
     if !matches!(input.precision, 2 | 3) {
         return Err("价格精度必须为两位或三位".into());
@@ -72,19 +105,17 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
 
     let mut errors = BTreeMap::new();
     let mut periods = BTreeMap::new();
-    for period in Period::ALL {
-        let mut level = None;
-        if let Some(source) = input.levels.get(&period) {
-            level = source.error.clone();
-        }
-        if let Some(error) = level {
+    for (&period, level) in &mut input.levels {
+        if let Some(error) = level.error.take() {
             errors.insert(period, error);
         }
-    }
-    for (period, level) in input.levels {
-        match closed_bars(level.bars, period, cutoff) {
+        // 即使日线取数失败，留下的本地收盘价仍可供其他级别复权。
+        match closed_bars(std::mem::take(&mut level.bars), period, cutoff) {
             Ok(bars) if !bars.is_empty() => {
                 periods.insert(period, bars);
+            }
+            Ok(_) if !level.gaps.is_empty() => {
+                errors.entry(period).or_insert_with(|| INVALID_GAP.into());
             }
             Ok(_) => {
                 errors
@@ -135,6 +166,7 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
                 &input.symbol,
                 requested_adjustment,
                 bars,
+                &input.levels[&period].gaps,
                 &higher,
                 parent,
             )
@@ -146,10 +178,11 @@ fn build_view(input: ViewInput) -> Result<Value, String> {
             }
             Err(error) => {
                 higher.clear();
+                let (ma, macd) = indicators::display(&[], 0);
                 json!({
                     "label": period.label(), "adjustment": requested_adjustment, "error": error,
                     "bars": [], "fractals": [], "pens": [], "segments": [], "zones": [], "walks": [], "points": [],
-                    "ma": indicators::moving_averages(&[]), "macd": indicators::macd(&[])
+                    "gaps": [], "calc_from": null, "ma": ma, "macd": macd
                 })
             }
         };
@@ -276,14 +309,17 @@ fn build_level(
     symbol: &str,
     adjustment: &str,
     bars: Vec<Bar>,
+    gaps: &[BarGap],
     higher: &[HigherLevelPen],
     parent: Option<(Period, &mut Value)>,
 ) -> Result<(Value, Vec<HigherLevelPen>), String> {
+    // 全部历史已按同一基准复权，结构和指标只看最后一段。
+    let start = start_after_gaps(&bars, gaps)?;
     let LevelStructure {
         analysis,
         pens: own_pens,
         points,
-    } = compute_level(period, symbol, &bars, higher)?;
+    } = compute_level(period, symbol, &bars[start..], higher)?;
     if let Some((parent_period, level)) = parent {
         strengthen_extensions(parent_period, level, higher, &analysis);
     }
@@ -384,11 +420,11 @@ fn build_level(
             output
         })
         .collect();
-    let ma = indicators::moving_averages(&bars);
-    let macd = indicators::macd(&bars);
+    let (ma, macd) = indicators::display(&bars, start);
     Ok((
         json!({
             "label": period.label(), "adjustment": adjustment, "ma": ma, "macd": macd,
+            "gaps": gaps, "calc_from": gaps.last().map(|gap| &gap.after),
             "bars": bars.into_iter().map(|bar| bar.row).collect::<Vec<_>>(),
             "fractals": fractals, "pens": pens, "segments": segments, "zones": zones, "walks": walks, "points": points
         }),
@@ -400,6 +436,7 @@ fn build_level(
 /// recompute moving averages and MACD. Structure stays as last computed.
 fn extend_level(input: LiveInput) -> Result<Value, String> {
     let frozen = closed_bars(input.bars, input.period, NaiveDateTime::MAX)?;
+    let start = calculation_start(&frozen, input.calc_from.as_deref())?;
     let last = frozen
         .last()
         .ok_or_else(|| "这个级别没有算好的 K 线".to_owned())?
@@ -420,8 +457,9 @@ fn extend_level(input: LiveInput) -> Result<Value, String> {
     }
     let mut bars = frozen;
     bars.extend(fresh);
+    let (ma, macd) = indicators::display(&bars, start);
     Ok(json!({
-        "ma": indicators::moving_averages(&bars), "macd": indicators::macd(&bars),
+        "ma": ma, "macd": macd,
         "bars": bars.into_iter().map(|bar| bar.row).collect::<Vec<_>>()
     }))
 }

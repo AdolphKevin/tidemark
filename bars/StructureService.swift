@@ -45,8 +45,8 @@ public final class StructureService: Sendable {
         guard let period = Period(rawValue: key) else {
             throw StructureError("未知的 K 线级别 \(key)")
         }
-        let frozen = try JSONDecoder().decode(ComputedView.self, from: view).levels[key]?.bars ?? []
-        guard let last = frozen.last?.time else { throw StructureError("这个级别没有算好的 K 线") }
+        guard let frozen = try JSONDecoder().decode(ComputedView.self, from: view).levels[key],
+              let last = frozen.bars.last?.time else { throw StructureError("这个级别没有算好的 K 线") }
         let tail: [Bar]
         let rights: Rights?
         switch source {
@@ -69,7 +69,8 @@ public final class StructureService: Sendable {
             tail = try await TdxBars.fetch(index, period: period, client: Self.tdxClient)
             rights = nil
         }
-        return try RustStructure.live(.init(period: period, bars: frozen, tail: tail, rights: rights))
+        return try RustStructure.live(.init(period: period, bars: frozen.bars, calcFrom: frozen.calcFrom,
+                                            tail: tail, rights: rights))
     }
 
     /// 仅供打开结构窗口时调用一次。手动操作不受自动补的次数和暂停限制。
@@ -142,7 +143,15 @@ public final class StructureService: Sendable {
     }
 
     private struct ComputedView: Decodable {
-        struct Level: Decodable { let bars: [Bar] }
+        struct Level: Decodable {
+            let bars: [Bar]
+            let calcFrom: String?
+
+            enum CodingKeys: String, CodingKey {
+                case bars
+                case calcFrom = "calc_from"
+            }
+        }
         let levels: [String: Level]
     }
 
@@ -215,7 +224,7 @@ public final class StructureService: Sendable {
                 case .tdxIndex(let index):
                     window = try await indexBars(index, period: period, through: observed)
                 }
-                levels[period.rawValue] = .init(bars: window.bars)
+                levels[period.rawValue] = .init(bars: window.bars, gaps: window.gaps)
                 providerName = window.name ?? providerName
             } catch is CancellationError {
                 throw CancellationError()
@@ -223,11 +232,12 @@ public final class StructureService: Sendable {
                 // A previously verified daily close can still resolve an announcement for minute data.
                 let reference: DailyArchive?
                 if case .securities(let instrument) = source, period == .daily {
-                    reference = cache.read(DailyHistory.archiveKey(instrument))
+                    // 日线已经报错，读不出的副本也不能充当其他级别的复权参考。
+                    reference = try? cache.readIfPresent(DailyHistory.archiveKey(instrument))
                 } else {
                     reference = nil
                 }
-                levels[period.rawValue] = .init(bars: reference?.bars ?? [], error: error.localizedDescription)
+                levels[period.rawValue] = .init(bars: reference?.bars ?? [], gaps: [], error: error.localizedDescription)
             }
         }
 
@@ -266,17 +276,24 @@ public final class StructureService: Sendable {
 
     private func daily(_ instrument: Instrument, tdx: TdxDaily, tencent: TencentBars,
                        through: String, marketTime: String) async throws -> BarWindow {
-        let archive = try await tdx.open()
         let key = DailyHistory.archiveKey(instrument)
-        let offline: DailyArchive
-        if let cached: DailyArchive = cache.read(key), cached.version == archive.version {
-            offline = cached
-        } else {
-            let raw = try await tdx.bars(instrument, in: archive)
-            let bars = try RustStructure.prepare(raw, period: .daily, marketTime: marketTime, archiveSymbol: instrument.symbol)
-            guard !bars.isEmpty else { throw StructureError("通达信日线包没有已收盘的 K 线") }
-            offline = DailyArchive(version: archive.version, bars: bars)
-            try cache.write(offline, as: key)
+        var offline = try cache.readIfPresent(key, as: DailyArchive.self) ?? DailyArchive(version: nil, bars: [])
+        // 增量已经补齐时，也要让离线包有机会替换它。
+        let last = offline.bars.last?.time ?? ""
+        if last < through {
+            let archive = try await tdx.open()
+            if archive.version != offline.version {
+                let raw = try await tdx.bars(instrument, in: archive)
+                let prepared = try RustStructure.prepare(raw, period: .daily, marketTime: marketTime,
+                                                         archiveSymbol: instrument.symbol)
+                let newer = prepared.drop { $0.time <= last }
+                let bars = offline.bars + newer
+                guard !bars.isEmpty else { throw StructureError("通达信日线包没有已收盘的 K 线") }
+                // 收盘截止滤掉了新日子时，下次重算仍要检查同一版本。
+                let complete = raw.drop { $0.time <= last }.count == newer.count
+                offline = DailyArchive(version: complete ? archive.version : offline.version, bars: bars)
+                try cache.write(offline, as: key)
+            }
         }
         var history = try DailyHistory(instrument, cache: cache, refreshed: offline)
         try await history.fill(using: tencent, through: through, marketTime: marketTime)
@@ -286,39 +303,62 @@ public final class StructureService: Sendable {
     private func minutes(_ instrument: Instrument, period: Period, tencent: TencentBars,
                          through: String, marketTime: String) async throws -> BarWindow {
         let key = "\(instrument.symbol)-\(period.rawValue).json"
-        let previous: BarWindow? = cache.read(key)
-        if let previous, let last = previous.bars.last, last.time >= through { return previous }
+        let previous: BarWindow = try cache.readIfPresent(key) ?? BarWindow(bars: [])
+        if let last = previous.bars.last, last.time >= through { return previous }
         let window = try await tencent.minutes(instrument, period: period)
         let incoming = try RustStructure.prepare(window.bars, period: period, marketTime: marketTime)
         guard !incoming.isEmpty else { throw StructureError("腾讯没有返回已收盘的分钟线") }
 
-        let merged = BarWindow(bars: Self.merging(previous?.bars ?? [], with: incoming), name: window.name ?? previous?.name)
+        let merged = try Self.merging(previous: previous, incoming: incoming, name: window.name)
         try cache.write(merged, as: key)
         return merged
     }
 
     private func indexBars(_ index: TdxIndex, period: Period, through: String) async throws -> BarWindow {
         let key = "\(index.symbol)-\(period.rawValue).json"
-        let previous: BarWindow? = cache.read(key)
+        let previous: BarWindow? = try cache.readIfPresent(key)
         let raw = try await TdxBars.fetch(index, period: period, client: Self.tdxClient,
                                           allHistory: period == .daily && previous == nil)
         let marketTime = period == .daily ? through + " 15:00" : through
         let incoming = try RustStructure.prepare(raw, period: period, marketTime: marketTime)
         guard !incoming.isEmpty else { throw StructureError("通达信行情服务器没有返回已收盘的 K 线") }
-        let merged = BarWindow(bars: Self.merging(previous?.bars ?? [], with: incoming), name: index.name)
+        let merged = try Self.merging(previous: previous ?? BarWindow(bars: []), incoming: incoming, name: index.name)
         try cache.write(merged, as: key)
         return merged
     }
 
-    /// 新取的一段和本地历史有重叠才接上，重叠的部分用新取的。
-    /// 接不上说明中间断了档：之前的历史不再用，只留新取的这一段（用户 2026-12-13）。
-    static func merging(_ previous: [Bar], with incoming: [Bar]) -> [Bar] {
-        guard let first = incoming.first else { return previous }
-        guard let last = previous.last, last.time >= first.time else { return incoming }
-        var bars: [String: Bar] = [:]
-        for bar in previous { bars[bar.time] = bar }
-        for bar in incoming { bars[bar.time] = bar }
-        return bars.values.sorted { $0.time < $1.time }
+    /// 新窗口的末根不早于本地末根，所以从第一个有交集的连续段起，后续各段都会连通。
+    static func merging(previous: BarWindow, incoming: [Bar], name: String?) throws -> BarWindow {
+        guard let first = incoming.first, let last = incoming.last else { return previous }
+        let history = previous.bars
+        if let end = history.last, last.time < end.time {
+            throw StructureError("上游返回的 K 线比本地的旧")
+        }
+
+        var gaps: [BarGap] = []
+        var start = 0
+        for gap in previous.gaps {
+            guard let end = history[start...].firstIndex(where: { $0.time == gap.before }),
+                  end + 1 < history.count, history[end + 1].time == gap.after, gap.before < gap.after else {
+                throw StructureError("断档记录和 K 线对不上")
+            }
+            // 这个段在新窗口之前。新窗口若从断档中间开始，右端点随之提前。
+            if gap.before < first.time {
+                gaps.append(BarGap(before: gap.before, after: min(gap.after, first.time)))
+            }
+            start = end + 1
+        }
+        if let end = history.last, end.time < first.time {
+            gaps.append(BarGap(before: end.time, after: first.time))
+        }
+
+        // 只合并重叠范围，同一时刻用新值，上游漏掉的本地记录照留。
+        let prefix = history.prefix { $0.time < first.time }
+        var tail: [String: Bar] = [:]
+        for bar in history.dropFirst(prefix.count) { tail[bar.time] = bar }
+        for bar in incoming { tail[bar.time] = bar }
+        let bars = Array(prefix) + tail.values.sorted { $0.time < $1.time }
+        return BarWindow(bars: bars, name: name ?? previous.name, gaps: gaps)
     }
 
     private func viewKey(_ source: Source) -> String { "\(source.symbol)-view.json" }

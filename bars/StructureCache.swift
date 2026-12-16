@@ -13,8 +13,19 @@ struct StructureCache: Sendable {
     func data(_ key: String) -> Data? { try? Data(contentsOf: file(key)) }
 
     func read<T: Decodable>(_ key: String, as type: T.Type = T.self) -> T? {
-        guard let contents = data(key) else { return nil }
-        return try? JSONDecoder().decode(type, from: contents)
+        try? readIfPresent(key, as: type)
+    }
+
+    /// 历史行情不能靠重新取一页恢复。只有文件不存在时才允许从空缓存开始。
+    func readIfPresent<T: Decodable>(_ key: String, as type: T.Type = T.self) throws -> T? {
+        do {
+            let contents = try Data(contentsOf: file(key))
+            return try JSONDecoder().decode(type, from: contents)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw StructureError("缓存文件无法读取")
+        }
     }
 
     func write<T: Encodable>(_ value: T, as key: String) throws {

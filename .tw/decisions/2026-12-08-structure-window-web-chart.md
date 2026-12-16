@@ -2,7 +2,7 @@
 title: "结构窗口用原生窗口内嵌网页图表，只在用户触发时计算"
 scope: ["self:chart/**", "self:app/StatusController.swift", "self:watchlist/WatchlistWindow.swift"]
 source: ["self:README.md"]
-verified: {"self": {"commit": "00e33412c3da05ff1674cdfc474ce118def25f39", "date": "2026-12-16"}}
+verified: {"self": {"commit": "6c65e6dab739124b06e3d00b8ee5ffcdad0e6bd2", "date": "2026-12-16"}}
 status: "accepted"
 tags: ["结构窗口", "WKWebView", "Lightweight Charts", "画图导出", "重算", "中枢着色", "结构编号", "右键取消"]
 symbols: ["StructureWindowController", "StructureCenter", "TidemarkChart", "cancelCurrent", "setNumbersVisible"]
@@ -31,8 +31,10 @@ symbols: ["StructureWindowController", "StructureCenter", "TidemarkChart", "canc
 - 可见时沪深京日线用缓存和报价。开窗后第一份带时间的报价检查缺口，缺日子才查一次腾讯日线，失败不重试。
 - 打开、切级别、恢复可见、换上重算结果时取一次正在看的沪深京分钟线，休市也取。其余时间随报价更新，越过结束时刻再取一次校正。切走或不可见就取消。失败后保留原因，等下一根走完或上述操作再取。见[结构行情](2026-12-08-structure-market-data.md)。
 - 通达信自编指数交易时段（含收盘后 90 秒）每 5 秒取当前级别和日线，休市每级别取一次。
-- Rust `tidemark_structure_live` 接上新 K 线，重算均线和 MACD。断档或有新除权时提示重算。页面 `TidemarkChart.updateLevel` 保留结构、画图、选中和位置，看着最右边时跟着右移。
-- 右上角“K 线更新于”只显示当前级别最近一次从 K 线接口拿到数据的本机时间。其他级别和报价更新不改它，日线未请求就不显示时间。
+- 断档保留 K 线和量。竖虚线独立于吸附和结构开关。`calc_from` 前不画均线和 MACD，图例显示“—”。
+- 光标涨跌幅、振幅和前收着色从末段第二根起。标题取价跨断档时只显价格。
+- Rust `tidemark_structure_live` 接上新 K 线，从 `calc_from` 重算均线和 MACD。新断档或除权提示重算。`TidemarkChart.updateLevel` 保留结构、画图、选中和位置，看着最右边时跟着右移。
+- “K 线更新于”只记当前级别接口返回的本机时间，报价不改，日线未请求时不显示。
 
 ## 后果
 

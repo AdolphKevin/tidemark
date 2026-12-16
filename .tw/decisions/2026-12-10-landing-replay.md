@@ -2,6 +2,7 @@
 title: "结构和买卖点的改动用落点回放评估，盈亏按“到落点就买”算"
 scope: ["self:structure/**", "self:review/user-method.md"]
 source: ["self:AGENTS.md", "self:structure/replay/README.md"]
+verified: {"self": {"commit": "6c65e6dab739124b06e3d00b8ee5ffcdad0e6bd2", "date": "2026-12-16"}}
 status: "accepted"
 tags: ["买卖点", "结构", "回放", "落点", "盈亏", "评估", "一买", "二买", "三卖", "中枢", "优化算法", "分批", "下轨", "低点", "卖点", "市场规律", "大盘", "破位"]
 symbols: ["tidemark_replay::simulate", "tidemark_replay::snapshot", "tidemark_structure::compute_level"]
@@ -70,7 +71,7 @@ Claude 定的：三批等距；低点取中枢构件的最低点；参照只取�
 
 ## 后果
 
-- 分钟线每只票只有最近约 800 根，落点只有十几个，结论要等样本积累；日线是全部历史。
+- 从 `calc_from` 起预热和回放，`bars` 只计最后一段的根数。
 - 自选是现在选出来的，过去的走势不代表当时也会选中。
 - 回放没有用户的环境判断和“先证明强”的筛选，量的是算法给出的落点本身。
 - 破低点的比例、不筛选的期望，都不当成要靠改结构做好看的指标。

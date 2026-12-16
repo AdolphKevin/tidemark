@@ -7,7 +7,7 @@ use chrono::{Duration, NaiveDate, NaiveDateTime};
 use czsc_core::{HigherLevelPen, objects::structure::PenZoneDirection};
 use serde::{Deserialize, Serialize};
 use tidemark_bars::{Bar, Period, Row, closed_bars};
-use tidemark_structure::{LevelStructure, compute_level};
+use tidemark_structure::{LevelStructure, calculation_start, compute_level};
 
 /// `tidemark-cli structure … --full` 输出数组里的一项，只取回放要用的字段。
 #[derive(Deserialize)]
@@ -23,6 +23,7 @@ pub struct View {
 pub struct Level {
     #[serde(default)]
     pub bars: Vec<Row>,
+    pub calc_from: Option<String>,
 }
 
 /// 一个落点分几批买。用户只说了分批；三批、等距是 Claude 定的。
@@ -429,15 +430,17 @@ pub struct LevelReport {
 
 /// 一只票的各个级别从大到小逐根回放。每根 K 线收盘时只用当时已收盘的 K 线算结构，
 /// 小级别用到的大一级别的笔也取当时的。
-pub fn replay(view: View, options: Options) -> Result<Vec<LevelReport>, String> {
+pub fn replay(mut view: View, options: Options) -> Result<Vec<LevelReport>, String> {
     let mut levels = Vec::new();
     for period in Period::ALL {
-        if let Some(level) = view.levels.get(&period)
-            && !level.bars.is_empty()
-        {
-            let bars = closed_bars(level.bars.clone(), period, NaiveDateTime::MAX)
-                .map_err(|error| format!("{} {}：{error}", view.symbol, period.label()))?;
-            levels.push((period, bars));
+        if let Some(level) = view.levels.remove(&period) {
+            let context = |error: String| format!("{} {}：{error}", view.symbol, period.label());
+            let mut bars = closed_bars(level.bars, period, NaiveDateTime::MAX).map_err(context)?;
+            let start = calculation_start(&bars, level.calc_from.as_deref()).map_err(context)?;
+            if !bars.is_empty() {
+                bars.drain(..start);
+                levels.push((period, bars));
+            }
         }
     }
 
@@ -913,7 +916,13 @@ mod tests {
         View {
             symbol: "sz300017".into(),
             name: "网宿科技".into(),
-            levels: BTreeMap::from([(Period::ThirtyMinutes, Level { bars: rows })]),
+            levels: BTreeMap::from([(
+                Period::ThirtyMinutes,
+                Level {
+                    bars: rows,
+                    calc_from: None,
+                },
+            )]),
         }
     }
 

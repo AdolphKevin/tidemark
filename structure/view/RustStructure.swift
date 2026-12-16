@@ -4,6 +4,7 @@ import Foundation
 enum RustStructure {
     struct Level: Encodable {
         var bars: [Bar] = []
+        let gaps: [BarGap]
         var error: String?
     }
 
@@ -28,6 +29,7 @@ enum RustStructure {
     struct Live: Encodable {
         let period: Period
         let bars: [Bar]
+        let calcFrom: String?
         let tail: [Bar]
         let rights: Rights?
     }

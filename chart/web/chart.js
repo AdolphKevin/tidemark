@@ -491,6 +491,12 @@
   function drawAbove(ctx, size) {
     const lv = level();
     if (!lv) return;
+    for (const gap of lv.gaps || []) {
+      const before = idxOf(gap.before), after = idxOf(gap.after);
+      if (before == null || after == null) continue;
+      const left = xOf(before), right = xOf(after);
+      if (left != null && right != null) drawGuideLines(ctx, size, (left + right) / 2, null);
+    }
     const structure = state.showStructure;
     const numbers = state.showNumbers;
     if (structure) {
@@ -547,12 +553,7 @@
     handle(ctx, g.x2, g.y2, C.user, false);
   }
 
-  // 吸附指引：竖虚线标 K 线，横虚线标价格，交点画圆点并写明吸附到高点、低点还是光标价
-  function drawGuides(ctx, size) {
-    const s = state.snap;
-    if (!s) return;
-    const x = s.i == null ? null : xOf(s.i);
-    const y = s.value == null ? null : yOf(s.value);
+  function drawGuideLines(ctx, size, x, y) {
     ctx.save();
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = C.guide;
@@ -561,14 +562,25 @@
     if (x != null) { ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, size.height); }
     if (y != null) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(size.width, Math.round(y) + 0.5); }
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // 吸附指引：竖虚线标 K 线，横虚线标价格，交点画圆点并写明吸附到高点、低点还是光标价
+  function drawGuides(ctx, size) {
+    const s = state.snap;
+    if (!s) return;
+    const x = s.i == null ? null : xOf(s.i);
+    const y = s.value == null ? null : yOf(s.value);
+    drawGuideLines(ctx, size, x, y);
     if (x != null && y != null) {
+      ctx.save();
       dot(ctx, x, y, C.user);
       const text = s.side ? `${s.side === "high" ? "高" : "低"} ${price(s.value)}` : price(s.value);
       const w = pillWidth(ctx, text);
       const left = x - 8 - w >= 2 ? x - 8 - w : x + 8;
       pill(ctx, text, left, s.side === "low" ? y + 6 : y - 22, C.user);
+      ctx.restore();
     }
-    ctx.restore();
   }
 
   // 选中的图形在价格轴上标出关键价，吸附价也标在轴上
@@ -692,7 +704,7 @@
     lv.ma = live.ma;
     lv.macd = live.macd;
     if (fetchedAt != null) state.liveAt[key] = new Date(fetchedAt);
-    if (key === LEVELS.find(k => state.payload.levels[k] && state.payload.levels[k].bars.length >= 2)) renderHeader();
+    if (lv === headerLevel()) renderHeader();
     if (key !== state.level) return;
     const before = state.bars.length;
     const range = chart.timeScale().getVisibleLogicalRange();
@@ -713,19 +725,30 @@
     if (state.payload && level()) renderMeta();
   }
 
+  const headerLevel = () => LEVELS.map(k => state.payload.levels[k]).find(lv => lv && lv.bars.length >= 2);
+
+  // 当前和前一根都要在最后一段里，才有可比较的前收。
+  function previousClose(lv, i) {
+    const previous = lv.bars[i - 1];
+    return previous && (!lv.calc_from || previous[0] >= lv.calc_from) ? previous[4] : null;
+  }
+
   function renderHeader() {
     const p = state.payload;
     $("name").textContent = p.name || p.symbol;
     $("code").textContent = p.symbol.replace(/^(sh|sz|bj)/i, "");
     document.title = `${p.name || p.symbol} · 结构`;
-    const withBars = LEVELS.map(k => p.levels[k] && p.levels[k].bars).find(bars => bars && bars.length >= 2);
-    const source = withBars || null;
+    const source = headerLevel();
     $("price").textContent = "";
     $("chg").textContent = "";
+    $("price").className = "price";
+    $("chg").className = "chg";
     if (source) {
-      const last = source[source.length - 1][4], prev = source[source.length - 2][4];
-      const change = last / prev - 1;
+      const i = source.bars.length - 1;
+      const last = source.bars[i][4], prev = previousClose(source, i);
       $("price").textContent = price(last);
+      if (prev == null) return;
+      const change = last / prev - 1;
       $("chg").textContent = pct(change);
       $("price").className = `price ${change >= 0 ? "up" : "down"}`;
       $("chg").className = `chg ${change >= 0 ? "up" : "down"}`;
@@ -770,8 +793,7 @@
     const i = state.hover, m = state.mouse;
     const b = i == null ? null : state.bars[i];
     if (!b || !m) { el.classList.remove("show"); return; }
-    const prev = state.bars[i - 1];
-    const base = prev ? prev.close : null;
+    const base = previousClose(level(), i);
     const tone = v => (base == null || v === base ? "" : v > base ? "up" : "down");
     const rows = [
       ["开", price(b.open), tone(b.open)],

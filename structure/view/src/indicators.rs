@@ -1,4 +1,3 @@
-use serde::Serialize;
 use serde_json::{Value, json};
 use tidemark_bars::{Bar, round_to};
 
@@ -6,24 +5,37 @@ fn round(value: f64) -> f64 {
     round_to(value, 10_000.0)
 }
 
-pub fn moving_averages(bars: &[Bar]) -> Value {
+/// 只给展示用的序列补空值，使它们与全部 K 线对齐。
+pub fn display(bars: &[Bar], start: usize) -> (Value, Value) {
+    let bars = &bars[start..];
+    let ma = moving_averages(bars, start);
+    let macd = macd(bars);
+    let series = |values: Vec<f64>| padded(start, values.into_iter().map(Some));
+    let macd = json!({
+        "dif": series(macd.dif), "dea": series(macd.dea), "hist": series(macd.hist)
+    });
+    (ma, macd)
+}
+
+fn padded(start: usize, values: impl Iterator<Item = Option<f64>>) -> Vec<Option<f64>> {
+    std::iter::repeat_n(None, start).chain(values).collect()
+}
+
+fn moving_averages(bars: &[Bar], start: usize) -> Value {
     let series = |period: usize| {
         let mut total = 0.0;
-        bars.iter()
-            .enumerate()
-            .map(|(index, bar)| {
-                total += bar.row.4;
-                if index >= period {
-                    total -= bars[index - period].row.4;
-                }
-                (index + 1 >= period).then(|| round(total / period as f64))
-            })
-            .collect::<Vec<_>>()
+        let values = bars.iter().enumerate().map(|(index, bar)| {
+            total += bar.row.4;
+            if index >= period {
+                total -= bars[index - period].row.4;
+            }
+            (index + 1 >= period).then(|| round(total / period as f64))
+        });
+        padded(start, values)
     };
     json!({ "5": series(5), "10": series(10), "20": series(20), "250": series(250) })
 }
 
-#[derive(Serialize)]
 pub struct Macd {
     pub dif: Vec<f64>,
     pub dea: Vec<f64>,
