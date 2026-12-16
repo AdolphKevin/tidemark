@@ -390,9 +390,11 @@ public struct Quote: Equatable, Sendable {
     public let time: Date?
     /// 当天累计成交额（元）；行情源没给时为 nil。下拉菜单的两市成交额用上证指数、深证成指的这一项。
     public let amount: Double?
+    /// 当天到现在的最低价；还没成交（停牌、开盘前）或行情源没给时为 nil。用来判断 3 日新低。
+    public let low: Double?
 
     public init(symbol: String, name: String, price: String, previousClose: String,
-                change: String, changePercent: Double, time: Date?, amount: Double? = nil) {
+                change: String, changePercent: Double, time: Date?, amount: Double? = nil, low: Double? = nil) {
         self.symbol = symbol
         self.name = name
         self.price = price
@@ -401,6 +403,7 @@ public struct Quote: Equatable, Sendable {
         self.changePercent = changePercent
         self.time = time
         self.amount = amount
+        self.low = low.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 
     /// 停牌或开盘前，行情源给出的现价是 0。

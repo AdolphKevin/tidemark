@@ -1,6 +1,8 @@
 mod adjustment;
+mod three_day_low;
 
 pub use adjustment::{Rights, adjustment_steps, forward_adjust};
+pub use three_day_low::{ThreeDayLowInput, three_day_low};
 
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};

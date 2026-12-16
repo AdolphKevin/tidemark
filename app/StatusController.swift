@@ -35,6 +35,7 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var menuIsOpen = false
     private let notifier = Notifier()
     private let structures = StructureCenter()
+    private let threeDayLows = ThreeDayLows()
     private var barsTimer: Timer?
     private var barsTask: Task<Void, Never>?
     /// 下一次该补分钟线的时刻；nil 表示这次启动后还没补成过。
@@ -67,6 +68,10 @@ final class StatusController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         statusItem.menu = menu
         notifier.onStatusChange = { [weak self] in self?.settingsWindow?.model.reload() }
+        threeDayLows.onChange = { [weak self] in
+            self?.updateMenu()
+            self?.watchlistWindow?.model.quotesChanged()
+        }
         notifier.setUp()
         DockPresence.icon = settings.appIcon
         registerHotKey()
@@ -172,6 +177,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         case .success(let fresh):
             quotes.merge(fresh) { $1 }
             lastUpdate = Date()
+            threeDayLows.update(symbols: settings.watchlist.map(\.symbol), quotes: quotes)
             let missing = requested.filter { fresh[$0] == nil }.count
             problem = missing > 0 ? "\(missing) 只没有取到报价" : nil
             syncNames(with: fresh)
@@ -516,6 +522,11 @@ final class StatusController: NSObject, NSMenuDelegate {
             title.append(NSAttributedString(string: " ", attributes: base))
             title.append(AlertBadge.attachment(font: rowFont))
         }
+        // 3 日新低随行情出现、消失，放在最后，不挪动前面两个标记的位置。
+        if threeDayLows.marked.contains(security.symbol) {
+            title.append(NSAttributedString(string: " ", attributes: base))
+            title.append(ThreeDayLowBadge.attachment(fill: chipFill(for: .down), font: rowFont))
+        }
         guard let quote, quote.hasPrice else {
             title.append(NSAttributedString(string: "\t--", attributes: base))
             return title
@@ -617,6 +628,7 @@ final class StatusController: NSObject, NSMenuDelegate {
                 loadGroups: { [weak self] in self?.settings.watchlistGroups ?? WatchlistGroups() },
                 quote: { [weak self] symbol in self?.quotes[symbol] },
                 chipFill: { [weak self] direction in self?.chipFill(for: direction) ?? .gray },
+                isThreeDayLow: { [weak self] symbol in self?.threeDayLows.marked.contains(symbol) ?? false },
                 save: { [weak self] list, refetch in self?.saveWatchlist(list, refetch: refetch) },
                 saveGroups: { [weak self] groups in self?.saveGroups(groups) },
                 recompute: { [weak self] symbols in self?.recomputeStructures(symbols) },

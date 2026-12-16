@@ -114,7 +114,8 @@ public enum TdxProtocol {
                 previousClose: cents(previous),
                 change: cents(record.price - previous),
                 changePercent: percent,
-                time: time(record.serverTime, now: now)
+                time: time(record.serverTime, now: now),
+                low: Double(record.price + record.lowDiff) / 100
             )
         }
         return quotes
@@ -168,6 +169,7 @@ public enum TdxProtocol {
         let code: String
         let price: Int
         let closeDiff: Int
+        let lowDiff: Int
         let serverTime: Int
         /// 买一量、卖一量。指数的这两个位置是上涨、下跌家数。
         let bidVolume: Int
@@ -234,7 +236,7 @@ public enum TdxProtocol {
                   varints(4) != nil, let levels = varints(20), skip(2),
                   varints(4) != nil, skip(4)
             else { return nil }
-            return Record(market: market, code: code, price: head[0], closeDiff: head[1], serverTime: head[5],
+            return Record(market: market, code: code, price: head[0], closeDiff: head[1], lowDiff: head[4], serverTime: head[5],
                           bidVolume: levels[2], askVolume: levels[3])
         }
     }

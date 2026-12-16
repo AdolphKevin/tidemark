@@ -29,6 +29,7 @@ let appSources = [
     "chart/StructureCenter.swift",
     "chart/StructureWindow.swift",
     "quotes/QuoteService.swift",
+    "quotes/ThreeDayLows.swift",
     "watchlist/BoardBadge.swift",
     "watchlist/WatchlistWindow.swift",
 ]
@@ -37,6 +38,7 @@ let testSources = [
     "alerts/tests/AlertTests.swift",
     "app/tests/ShortcutTests.swift",
     "bars/tests/BarHistoryTests.swift",
+    "bars/tests/ThreeDayLowTests.swift",
     "quotes/tests/MarketTests.swift",
     "quotes/tests/TdxTests.swift",
     "quotes/tests/TidemarkCoreTests.swift",
@@ -57,6 +59,7 @@ let structureSources = [
     "bars/TdxBars.swift",
     "bars/TdxDaily.swift",
     "bars/TencentBars.swift",
+    "bars/ThreeDayLow.swift",
     "structure/view/RustStructure.swift",
 ]
 

@@ -67,6 +67,38 @@ public final class StructureService: Sendable {
         return try RustStructure.live(.init(period: period, bars: frozen, tail: tail, rights: rights))
     }
 
+    /// 3 日新低要的近期日线（不复权）和除权资料，只取数，不算结构、不动结构缓存。前复权和比较在 Rust 里做。
+    /// 沪深京证券的日线取腾讯最近一段（前两天都在腾讯补通达信日线包的那段里），除权资料取新浪，和算结构共用当天的缓存；
+    /// 通达信自编指数取通达信行情服务器，不复权。和算结构一样排队，免得同时写除权资料的缓存。
+    public func threeDayLowReference(symbol: String) async throws -> ThreeDayLowReference {
+        guard let source = Source(symbol) else {
+            throw StructureError("代码 \(symbol) 没有 K 线来源")
+        }
+        let now = Date()
+        let day = MarketTime.day(now)
+        return try await serialized {
+            switch source {
+            case .securities(let instrument):
+                let http = MarketHTTP()
+                defer { http.session.finishTasksAndInvalidate() }
+                // 前两个交易日加上长假，二十天足够。
+                let from = MarketTime.day(now.addingTimeInterval(-20 * 86_400))
+                let window = try await TencentBars(http: http).dailyGap(instrument, from: from, through: day)
+                var rights: Rights?
+                if instrument.kind != .index {
+                    let snapshot = try await SinaRights(http: http, cache: cache).snapshot(instrument, day: day)
+                    if let error = snapshot.error { throw StructureError(error) }
+                    rights = snapshot.rights
+                }
+                return ThreeDayLowReference(day: day, bars: window.bars, rights: rights, precision: instrument.precision)
+            case .tdxIndex(let index):
+                // 一页就是 800 根，每轮报价都要交给 Rust，只留最近一段。
+                let bars = try await TdxBars.fetch(index, period: .daily, client: Self.tdxClient)
+                return ThreeDayLowReference(day: day, bars: Array(bars.suffix(30)), rights: nil, precision: 2)
+            }
+        }
+    }
+
     private enum Source {
         case securities(Instrument)
         case tdxIndex(TdxIndex)

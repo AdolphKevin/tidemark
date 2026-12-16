@@ -32,7 +32,16 @@ enum RustStructure {
         let rights: Rights?
     }
 
+    struct ThreeDayLow: Encodable {
+        let day: String
+        let low: Double
+        let precision: Int
+        let bars: [Bar]
+        let rights: Rights?
+    }
+
     private struct Prepared: Decodable { let bars: [Bar] }
+    private struct NewLow: Decodable { let newLow: Bool }
     private struct Failure: Decodable { let error: String }
 
     static func prepare(_ bars: [Bar], period: Period, marketTime: String,
@@ -46,6 +55,12 @@ enum RustStructure {
     static func compute(_ input: Input) throws -> Data { try call(tidemark_structure_compute, input: input) }
 
     static func live(_ input: Live) throws -> Data { try call(tidemark_structure_live, input: input) }
+
+    static func threeDayLow(_ input: ThreeDayLow) throws -> Bool {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(NewLow.self, from: call(tidemark_bars_three_day_low, input: input)).newLow
+    }
 
     private static func call<T: Encodable>(
         _ function: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?,

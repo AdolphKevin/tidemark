@@ -56,6 +56,7 @@ let moutai = TdxIndex(symbol: "x600519", market: 1, code: "600519", name: "贵�
         #expect(average.changePercent == 3.33)
         #expect(average.direction == .up)
         #expect(average.time == beijing("2026-12-08 14:23:26"))
+        #expect(average.low == 21.83)  // 和通达信日线 12-08 的最低价一致
     }
 
     @Test func parsesEveryRecordInOrder() throws {

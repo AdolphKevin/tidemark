@@ -9,6 +9,8 @@ struct WatchlistAccess {
     let quote: (String) -> Quote?
     /// 涨跌幅色块的底色，和下拉菜单同一组（见 Palette.chipFill）。
     let chipFill: (Direction) -> NSColor
+    /// 当天创了 3 日新低（见 ThreeDayLows），名称后面和下拉菜单一样画标记。
+    let isThreeDayLow: (String) -> Bool
     let save: (_ list: [Security], _ refetch: Bool) -> Void
     let saveGroups: (WatchlistGroups) -> Void
     let recompute: (Set<String>) -> Void
@@ -164,6 +166,11 @@ final class WatchlistModel: ObservableObject {
     func priceLine(_ symbol: String) -> (price: String, percent: String, fill: NSColor)? {
         guard let quote = access.quote(symbol), quote.hasPrice else { return nil }
         return (quote.price, TickerFormat.percent(quote.changePercent), access.chipFill(quote.direction))
+    }
+
+    /// 当天创了 3 日新低的票，名称后面的标记；底色和下拉菜单一样按配色取「跌」。
+    func threeDayLowBadge(_ symbol: String) -> NSImage? {
+        access.isThreeDayLow(symbol) ? ThreeDayLowBadge.image(fill: access.chipFill(.down)) : nil
     }
 
     /// 最近一次取到的现价；停牌、未取到时为 nil。
@@ -580,6 +587,7 @@ struct WatchlistView: View {
                 .foregroundStyle(.tertiary)
             Text(item.name)
             boardBadge(item.symbol)
+            threeDayLowBadge(item.symbol)
             Text(item.symbol.uppercased())
                 .font(.system(.callout, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -634,6 +642,15 @@ struct WatchlistView: View {
         if let image = BoardBadge.image(for: symbol) {
             Image(nsImage: image)
                 .accessibilityLabel(ListingBoard(symbol: symbol)?.title ?? "")
+        }
+    }
+
+    /// 3 日新低的标记，和下拉菜单里的是同一张图；随行情出现、消失。
+    @ViewBuilder
+    private func threeDayLowBadge(_ symbol: String) -> some View {
+        if let image = model.threeDayLowBadge(symbol) {
+            Image(nsImage: image)
+                .accessibilityLabel("3 日新低")
         }
     }
 

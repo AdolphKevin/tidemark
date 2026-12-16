@@ -3,7 +3,7 @@ import Foundation
 /// 腾讯财经行情接口 qt.gtimg.cn 的解析。
 ///
 /// 一条记录形如 `v_sh600519="1~贵州茅台~600519~1532.88~1513.00~...";`，字段以 `~` 分隔：
-/// 1 名称，3 现价，4 昨收，30 行情时间（北京时间 yyyyMMddHHmmss），31 涨跌额，32 涨跌幅，37 成交额（万元）。
+/// 1 名称，3 现价，4 昨收，30 行情时间（北京时间 yyyyMMddHHmmss），31 涨跌额，32 涨跌幅，34 最低，37 成交额（万元）。
 public enum TencentQuotes {
     /// 每个请求最多带多少只。一次带太多接口会直接断开（实测 600 只正常、800 只失败），留足余量。
     public static let batchSize = 100
@@ -53,7 +53,8 @@ public enum TencentQuotes {
                 change: fields[31],
                 changePercent: percent,
                 time: timeFormatter.date(from: fields[30]),
-                amount: fields.count > 37 ? Double(fields[37]).map { $0 * 10_000 } : nil
+                amount: fields.count > 37 ? Double(fields[37]).map { $0 * 10_000 } : nil,
+                low: fields.count > 34 ? Double(fields[34]) : nil
             )
         }
         return quotes

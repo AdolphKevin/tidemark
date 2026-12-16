@@ -49,6 +49,7 @@ func beijing(_ text: String) -> Date {
         #expect(etf?.changePercent == -0.42)
         #expect(etf?.time == beijing("2026-12-07 16:14:39"))
         #expect(etf?.direction == .down)
+        #expect(etf?.low == 4.045)
 
         let stock = quotes["sz300017"]
         #expect(stock?.name == "网宿科技")
@@ -56,6 +57,7 @@ func beijing(_ text: String) -> Date {
         #expect(stock?.change == "0.46")
         #expect(stock?.changePercent == 2.74)
         #expect(stock?.direction == .up)
+        #expect(stock?.low == 16.88)
     }
 
     @Test func decodesGB18030Bytes() throws {
