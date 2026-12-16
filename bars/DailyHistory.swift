@@ -59,6 +59,8 @@ struct DailyHistory {
     private let archive: [Bar]
     private let key: String
     private var gap: BarWindow
+    /// 仅记录本次补缺拿到数据的时刻，不写进缓存。
+    private(set) var fetchedAt: Date?
 
     static func archiveKey(_ instrument: Instrument) -> String { "\(instrument.symbol)-daily-tdx.json" }
 
@@ -98,6 +100,7 @@ struct DailyHistory {
         do {
             let window = try await tencent.dailyGap(instrument, from: from, through: through)
             let incoming = try RustStructure.prepare(window.bars, period: .daily, marketTime: marketTime)
+            if !incoming.isEmpty { fetchedAt = window.fetchedAt }
             if var link {
                 link.bars.append(contentsOf: incoming)
                 guard try RustStructure.dailyConnects(link) else {

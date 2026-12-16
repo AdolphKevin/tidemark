@@ -2,10 +2,10 @@
 title: "结构行情缓存原始价格，在 Rust 按同一倍率前复权"
 scope: ["self:bars/**", "self:structure/view/**", "self:cli/**"]
 source: ["self:README.md"]
-verified: {"self": {"commit": "790fb5e8b7c527f8a583012a6150121c43432468", "date": "2026-12-16"}}
+verified: {"self": {"commit": "00e33412c3da05ff1674cdfc474ce118def25f39", "date": "2026-12-16"}}
 status: "accepted"
 tags: ["结构", "历史行情", "缓存", "前复权"]
-symbols: ["StructureService", "tidemark_structure_compute", "DailyHistory", "daily_connects", "AutomaticFills", "StructureService.fillDailyGap"]
+symbols: ["StructureService", "tidemark_structure_compute", "DailyHistory", "daily_connects", "AutomaticFills", "StructureService.fillDailyGap", "LiveMinutes", "tidemark_bars_minute_tail"]
 related: ["decisions/2026-12-08-rust-structure-core.md"]
 ---
 # 结构行情缓存原始价格，在 Rust 按同一倍率前复权
@@ -24,6 +24,13 @@ related: ["decisions/2026-12-08-rust-structure-core.md"]
 - 接续判断由 Rust 完成。排除报价日后，缓存最后一根收盘价按报价日基准前复权，和昨收（字段 4）最多差一个最小价位。各分钟缓存中不能出现夹在两天之间的交易日。即使两次收盘同价，也不能跳过已知的交易日。
 - 不满足时从缓存最后一天的下一天查腾讯日线，截止到报价时最近已收盘的日期。Rust 校验补回的日线，复查中间的交易日和昨收，再写入。没有通达信日线包副本时不补。加入自选、重算才打开日线包。
 - 新低标记触发的自动补缺每只票每个北京自然日最多一次。请求前在 `daily-fills.json` 记下尝试，失败后全部自动补暂停 30 分钟，重启也沿用。暂停不挡本地判断、收盘写入和手动操作。打开结构窗口只检查一次。通达信自编指数保持原有来源和频率。
+
+## 结构窗口用报价更新分钟线（用户确认，2026-12-16）
+
+- 腾讯 5、15、30 分钟线标结束时刻。北京时间 09:25 起的开盘集合竞价成交并入上午第一根，上午到 11:30，下午从 13:00 到 15:00。报价按秒判断，恰好到结束时刻仍更新原来的一根。越过结束时刻才开新的一根，同时通知窗口取数校正。午休和收盘后只校正一次，不开新的一根，也不把盘后成交加进 15:00。
+- 腾讯分时的 09:30 已有累计量，09:35 累计量与第一根 5 分钟线相符。分时的 13:00 延续 11:30 的累计量。分时在 15:00 之后还可能有成交，分钟线止于 15:00。分钟线和报价字段 6 的单位都是手，分钟线可能有小数，两边合计会有尾差。
+- Rust `tidemark_bars_minute_tail` 在原价上保留开盘价，现价作收盘价，并用每次现价扩大高低范围。新一根的四价先用现价。用报价累计量减去当天已经走完各根的量。报价缺时间或现价时不拼，报价时间早于末根时不改末根。换日后接口还没有当天的 K 线时，由报价开出当天第一根（开盘前打开的窗口不必等第一根走完才看到当天行情）。接口暂时没给出新的一根时保留报价拼出的一根。
+- 只供[结构窗口](2026-12-08-structure-window-web-chart.md)显示。两次报价之间的极值可能漏掉，走完时由腾讯分钟线校正。拼出的数据不写入分钟线缓存，不参与重算结构。
 
 ## 备选
 

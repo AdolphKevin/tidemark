@@ -1,7 +1,7 @@
 // 潮痕结构窗口：K 线、均线、成交量、MACD、笔、线段、中枢（级别、维持、涨跌着色）、走势分解、买卖点、结构编号，以及手画结构、选中调整与导出。分型不在图上标出。
 // 数据由 TidemarkChart.load(payload) 注入（tidemark/structure-view v1）；不在 tidemark 里（直接用浏览器打开）时读 sample/payload.js。
 // 与 Swift 的消息：window.webkit.messageHandlers.tidemark.postMessage({type: "ready" | "recompute" | "export" | "level", ...})。
-// 最新 K 线由 TidemarkChart.updateLevel(级别, {bars, ma, macd}) 接在结构后面，结构不变；setLiveNote 写取数失败的原因。
+// updateLevel(级别, {bars, ma, macd}, 接口返回时刻或 null) 只更新行情和指标；setLiveNote 写取数失败的原因。
 (() => {
   "use strict";
 
@@ -73,7 +73,7 @@
     bars: [],
     index: new Map(),
     precision: 2,
-    liveAt: null,     // 最新 K 线上次更新的时间（本机时间）
+    liveAt: {},       // 分级别记 K 线接口最近一次返回数据的本机时间，报价更新不改它
     liveNote: null,   // 最新 K 线没取到的原因
   };
 
@@ -626,7 +626,7 @@
       return;
     }
     state.payload = payload;
-    state.liveAt = null;
+    state.liveAt = {};
     state.liveNote = null;
     setStatus(null);
     state.precision = Number.isInteger(payload.precision) ? payload.precision : 2;
@@ -685,13 +685,13 @@
   }
 
   // 最新 K 线：替换这个级别的 K 线和指标，结构、画图、选中和看的位置都不动；看着最右边时跟着新 K 线往右走
-  function updateLevel(key, live) {
+  function updateLevel(key, live, fetchedAt) {
     const lv = state.payload && state.payload.levels[key];
     if (!lv || lv.error || !live || !Array.isArray(live.bars)) return;
     lv.bars = live.bars;
     lv.ma = live.ma;
     lv.macd = live.macd;
-    state.liveAt = new Date();
+    if (fetchedAt != null) state.liveAt[key] = new Date(fetchedAt);
     if (key === LEVELS.find(k => state.payload.levels[k] && state.payload.levels[k].bars.length >= 2)) renderHeader();
     if (key !== state.level) return;
     const before = state.bars.length;
@@ -751,7 +751,7 @@
   function renderMeta() {
     const lv = level();
     const adj = lv.adjustment === "qfq" ? "前复权" : "未复权";
-    const at = state.liveAt;
+    const at = state.liveAt[state.level];
     const live = state.liveNote ? ` · ${state.liveNote}`
       : at ? ` · K 线更新于 ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}` : "";
     $("meta").textContent = `${adj} · 结构计算于 ${state.payload.computed_at || "—"}${live}`;

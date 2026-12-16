@@ -6,6 +6,7 @@ struct TencentBars {
     struct Window {
         let bars: [Bar]
         let name: String?
+        let fetchedAt: Date
     }
 
     func dailyGap(_ instrument: Instrument, from: String, through: String) async throws -> Window {
@@ -22,6 +23,7 @@ struct TencentBars {
     private func window(_ url: URL, instrument: Instrument, period: Period, key: String,
                         days: ClosedRange<String>? = nil) async throws -> Window {
         let (data, _) = try await http.fetch(URLRequest(url: url), source: "腾讯 K 线")
+        let fetchedAt = Date()
         guard let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               response["code"] as? Int == 0,
               let securities = response["data"] as? [String: Any],
@@ -43,7 +45,7 @@ struct TencentBars {
             return Bar(time: period == .daily ? timestamp : try minuteTime(timestamp),
                        open: open, high: high, low: low, close: close, volume: volume)
         }
-        return Window(bars: bars, name: name)
+        return Window(bars: bars, name: name, fetchedAt: fetchedAt)
     }
 
     private func number(_ value: Any) -> Double? {

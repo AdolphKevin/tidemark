@@ -65,6 +65,31 @@ enum RustStructure {
 
     static func live(_ input: Live) throws -> Data { try call(tidemark_structure_live, input: input) }
 
+    struct MinuteTail: Decodable {
+        let bars: [Bar]
+        let boundary: String?
+        let changed: Bool
+        let refetch: Bool
+    }
+
+    static func minuteTail(_ bars: [Bar], period: Period, quote: Quote, requested: String?,
+                           fetched: Bool = false) throws -> MinuteTail {
+        struct Input: Encodable {
+            let period: Period
+            let bars: [Bar]
+            let time: String?
+            let price: Double?
+            let volume: Double?
+            let requested: String?
+            let fetched: Bool
+        }
+        let time = quote.time.map { MarketTime.format($0, as: "yyyy-MM-dd'T'HH:mm:ss", in: MarketTime.shanghai) }
+        let price = Double(quote.price).flatMap { $0.isFinite ? $0 : nil }
+        let input = Input(period: period, bars: bars, time: time, price: price,
+                          volume: quote.volume, requested: requested, fetched: fetched)
+        return try JSONDecoder().decode(MinuteTail.self, from: call(tidemark_bars_minute_tail, input: input))
+    }
+
     static func dailyConnects(_ input: DailyLink) throws -> Bool {
         struct Result: Decodable { let connected: Bool }
         return try JSONDecoder().decode(Result.self, from: call(tidemark_bars_daily_connects, input: input)).connected

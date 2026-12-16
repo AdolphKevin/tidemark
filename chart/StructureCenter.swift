@@ -71,13 +71,15 @@ final class StructureCenter {
     }
 
     /// 最新 K 线接到上次算好的结构后面（结构不重算），返回这个级别的 `{bars, ma, macd}`。
-    func live(_ symbol: String, level: String, view: Data, quote: Quote? = nil) async throws -> Data {
-        let service = self.service
-        return try await Task.detached { try await service.live(symbol: symbol, level: level, view: view, quote: quote) }.value
+    func live(_ symbol: String, level: String, view: Data, quote: Quote? = nil,
+              minutes: LiveMinutes? = nil) async throws -> Data {
+        try await service.live(symbol: symbol, level: level, view: view, quote: quote, minutes: minutes)
     }
 
-    func fillDailyGap(for quote: Quote) async throws {
-        if try await service.fillDailyGap(for: quote) { onDailyHistoryChanged?(quote.symbol) }
+    func fillDailyGap(for quote: Quote) async throws -> Date? {
+        guard let fetchedAt = try await service.fillDailyGap(for: quote) else { return nil }
+        onDailyHistoryChanged?(quote.symbol)
+        return fetchedAt
     }
 
     /// 把这些票的分钟线取回来并入缓存，一只一只取；不算结构，不发通知。

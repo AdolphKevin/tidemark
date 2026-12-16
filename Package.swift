@@ -52,6 +52,7 @@ let nonSourceFiles = [
 
 let structureSources = [
     "bars/DailyHistory.swift",
+    "bars/LiveMinutes.swift",
     "bars/MarketData.swift",
     "bars/MarketHTTP.swift",
     "bars/SinaRights.swift",

@@ -4,7 +4,7 @@ import WebKit
 
 /// 一只票的结构窗口：原生窗口里嵌入 chart/web 的图表页（K 线、均线、成交量、MACD、笔、线段、中枢、画图与导出）。
 /// 打开时先显示上次算好的结果；没有就算一次。页面里点「重算」、导出画图都通过消息回到这里处理。
-/// 沪深京日线随报价更新，分钟线和通达信自编指数每 5 秒刷新。只重算均线、MACD。
+/// 沪深京 K 线随报价更新，通达信自编指数每 5 秒刷新。只重算均线、MACD。
 /// Tab 由页面自己处理；Caps Lock 的灯由这里读系统状态告诉页面：灯灭显示结构，灯亮隐藏。
 @MainActor
 final class StructureWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
@@ -19,17 +19,21 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
     /// 每次换上新的结构加一，取回来时结构已换掉的最新 K 线丢掉不用。
     private var generation = 0
     private var level = "30m"
-    /// 换上这份结构之后取过最新 K 线的级别：休市时每个级别只取一次。
+    /// 通达信自编指数休市时每个级别只取一次。
     private var liveFetched: Set<String> = []
     private var liveInFlight = false
     /// 取数途中切了级别或换了结构：这次取完马上再取一次。
     private var liveAgain = false
     private var liveTimer: Timer?
     private var usesQuote: Bool { !TdxIndexes.contains(security.symbol) }
+    private var visible: Bool { window?.occlusionState.contains(.visible) == true }
     private var quote: Quote?
+    private var minutes: LiveMinutes?
+    private var minuteTask: Task<Void, Never>?
     private var checkDailyOnOpen = true
     private var dailyInFlight = false
     private var dailyPending = false
+    private var dailyFetchedAt: Date?
     private var openingFailure: String?
     private var dailyNote: String?
     private var levelNote: String?
@@ -143,7 +147,7 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
     }
 
     private func show(_ data: Data) {
-        guard pageReady else {
+        guard pageReady, visible else {
             pending = data
             return
         }
@@ -168,31 +172,37 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
         self.quote = quote
         dailyPending = true
         refreshDaily()
+        refreshMinutes()
     }
 
     /// 只在打开窗口后的第一份报价检查缺口。后续报价、切级别、露出窗口都只读缓存。
     private func refreshDaily() {
-        guard usesQuote, dailyPending, !dailyInFlight, let view, pageReady,
-              window?.occlusionState.contains(.visible) == true else { return }
+        guard usesQuote, dailyPending, !dailyInFlight, let view, pageReady, visible else { return }
         dailyPending = false
         dailyInFlight = true
         let generation = self.generation
         let symbol = security.symbol
         let quote = self.quote
         Task { [weak self, center] in
+            guard self?.visible == true else {
+                self?.dailyInFlight = false
+                self?.dailyPending = true
+                return
+            }
             do {
                 if let quote, quote.time != nil, self?.checkDailyOnOpen == true {
                     self?.checkDailyOnOpen = false
                     do {
-                        try await center.fillDailyGap(for: quote)
+                        self?.dailyFetchedAt = try await center.fillDailyGap(for: quote)
                     } catch {
                         self?.openingFailure = StructureCenter.message(for: error)
                         throw error
                     }
                 }
                 let data = try await center.live(symbol, level: "1d", view: view, quote: quote)
-                if let self, generation == self.generation {
-                    self.updateLevel("1d", data)
+                if let self, generation == self.generation, self.visible {
+                    self.updateLevel("1d", data, fetchedAt: self.dailyFetchedAt)
+                    self.dailyFetchedAt = nil
                     self.openingFailure = nil
                     self.dailyNote = quote?.time == nil ? "没有取到报价时间" : nil
                 }
@@ -208,39 +218,106 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
         }
     }
 
-    private func updateLevel(_ key: String, _ data: Data) {
+    private func updateLevel(_ key: String, _ data: Data, fetchedAt: Date? = nil) {
         if let json = String(data: data, encoding: .utf8) {
-            liveCall("TidemarkChart.updateLevel(key, JSON.parse(payload))", ["key": key, "payload": json])
+            liveCall("TidemarkChart.updateLevel(key, JSON.parse(payload), fetchedAt)",
+                     ["key": key, "payload": json, "fetchedAt": fetchedAt.map { $0.timeIntervalSince1970 * 1000 } ?? NSNull()])
         }
     }
 
     private func showLiveNote() {
+        guard visible else { return }
         let note = levelNote ?? dailyNote.map { level == "1d" ? $0 : "日线（\($0)）" }
         liveCall("TidemarkChart.setLiveNote(text)", ["text": note.map { "最新 K 线没取到：" + $0 } ?? NSNull()])
     }
 
     private func startLive() {
-        if liveTimer == nil {
+        if !usesQuote && liveTimer == nil {
             liveTimer = Timer.scheduledTimer(withTimeInterval: Self.liveInterval, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refreshLive(again: false) }
+                MainActor.assumeIsolated { self?.refreshIndex(again: false) }
             }
         }
         refreshLive()
     }
 
-    /// 交易时段（含收盘后 90 秒，拿到收盘那一根）每次都取；休市时每个级别只取一次。窗口被遮住或缩到程序坞时不取。
-    /// 正在取时，定时器这一拍跳过；切级别、换结构、窗口露出来时等这次取完马上再取。
-    private func refreshLive(again: Bool = true) {
+    /// 打开、切级别、换结构、重新可见时重新取一份。旧任务即使稍后返回也不能更新页面。
+    private func refreshLive() {
+        guard usesQuote else { return refreshIndex() }
+        stopMinutes()
+        guard visible, pageReady, view != nil else { return }
         refreshDaily()
+        minutes = LiveMinutes(symbol: security.symbol, level: level)
+        refreshMinutes(fetch: true)
+    }
+
+    private func stopMinutes() {
+        minuteTask?.cancel()
+        minuteTask = nil
+        minutes = nil
+    }
+
+    /// 同一时刻只处理一份报价。请求途中来的报价等接口校正后再拼，不重复发请求。
+    private func refreshMinutes(fetch: Bool = false) {
+        guard minuteTask == nil, visible, var minutes, let view else { return }
+        let key = level
+        let quote = self.quote
+        minuteTask = Task { [weak self] in
+            do {
+                var shouldFetch = fetch
+                if !fetch, let quote {
+                    let update = try await minutes.apply(quote)
+                    shouldFetch = update.refetch
+                    if update.render {
+                        await self?.renderMinutes(minutes, level: key, view: view)
+                    }
+                }
+                if shouldFetch {
+                    guard !Task.isCancelled, self?.visible == true else { return }
+                    let fetchedAt = try await minutes.fetch(at: quote)
+                    await self?.renderMinutes(minutes, level: key, view: view, fetchedAt: fetchedAt)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.levelNote = StructureCenter.message(for: error)
+                self?.showLiveNote()
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.minutes = minutes
+            self.minuteTask = nil
+            if self.quote != quote { self.refreshMinutes() }
+        }
+    }
+
+    /// 临时拼出的一根接不上结构也要按时取数。只有接口校正成功才能清掉之前的取数错误。
+    private func renderMinutes(_ minutes: LiveMinutes, level: String, view: Data, fetchedAt: Date? = nil) async {
+        guard !Task.isCancelled, visible else { return }
+        do {
+            let data = try await center.live(security.symbol, level: level, view: view, minutes: minutes)
+            guard !Task.isCancelled, visible else { return }
+            updateLevel(level, data, fetchedAt: fetchedAt)
+            if fetchedAt != nil {
+                levelNote = nil
+                showLiveNote()
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            levelNote = StructureCenter.message(for: error)
+            showLiveNote()
+        }
+    }
+
+    /// 通达信自编指数交易时段（含收盘后 90 秒）每次都取；休市时每个级别只取一次。
+    /// 正在取时，定时器这一拍跳过；切级别、换结构、窗口露出来时等这次取完马上再取。
+    private func refreshIndex(again: Bool = true) {
         if liveInFlight {
             if again { liveAgain = true }
             return
         }
-        guard let view, pageReady, window?.occlusionState.contains(.visible) == true else { return }
+        guard let view, pageReady, visible else { return }
         let now = Date()
         let trading = MarketClock.isTradingTime(now) || MarketClock.isTradingTime(now.addingTimeInterval(-90))
         let levels = level == "1d" ? ["1d"] : [level, "1d"]
-        let keys = levels.filter { !(usesQuote && $0 == "1d") && (trading || !liveFetched.contains($0)) }
+        let keys = levels.filter { trading || !liveFetched.contains($0) }
         guard !keys.isEmpty else { return }
         liveInFlight = true
         let symbol = security.symbol
@@ -251,9 +328,9 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
             for key in keys {
                 do {
                     let data = try await center.live(symbol, level: key, view: view)
-                    guard let self, self.generation == generation else { break }
+                    guard let self, self.generation == generation, self.visible else { break }
                     self.liveFetched.insert(key)
-                    self.updateLevel(key, data)
+                    self.updateLevel(key, data, fetchedAt: Date())
                 } catch {
                     if key == keys.first { note = StructureCenter.message(for: error) }
                 }
@@ -266,7 +343,7 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
             }
             if self.liveAgain {
                 self.liveAgain = false
-                self.refreshLive()
+                self.refreshIndex()
             }
         }
     }
@@ -372,10 +449,19 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
-        refreshLive()
+        if !visible {
+            stopMinutes()
+            dailyPending = true
+        } else if pageReady, let pending {
+            self.pending = nil
+            show(pending)
+        } else if minutes == nil {
+            refreshLive()
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
+        stopMinutes()
         liveTimer?.invalidate()
         liveTimer = nil
         if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }

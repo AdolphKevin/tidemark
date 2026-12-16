@@ -22,8 +22,9 @@ use czsc_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tidemark_bars::{
-    Bar, DailyLink, Period, Rights, Row, ThreeDayLowInput, adjustment_steps, closed_bars,
-    daily_connects, forward_adjust, normalize_tdx_history, parse_cutoff, three_day_low,
+    Bar, DailyLink, MinuteInput, Period, Rights, Row, ThreeDayLowInput, adjustment_steps,
+    closed_bars, daily_connects, forward_adjust, minute_tail, normalize_tdx_history, parse_cutoff,
+    three_day_low,
 };
 
 #[derive(Deserialize, Default)]
@@ -474,6 +475,15 @@ pub unsafe extern "C" fn tidemark_bars_prepare(input: *const c_char) -> *mut c_c
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tidemark_structure_live(input: *const c_char) -> *mut c_char {
     convert(input, extend_level)
+}
+
+/// # Safety
+/// Input is null or a valid NUL-terminated UTF-8 JSON string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tidemark_bars_minute_tail(input: *const c_char) -> *mut c_char {
+    convert(input, |input: MinuteInput| {
+        minute_tail(input).map(|tail| json!(tail))
+    })
 }
 
 /// # Safety

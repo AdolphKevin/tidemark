@@ -37,7 +37,8 @@ public final class StructureService: Sendable {
     }
 
     /// 上次结构之后的 K 线（含未收盘的一根）。沪深京日线只读本地缓存和批量报价。
-    public func live(symbol: String, level key: String, view: Data, quote: Quote? = nil) async throws -> Data {
+    public func live(symbol: String, level key: String, view: Data, quote: Quote? = nil,
+                     minutes: LiveMinutes? = nil) async throws -> Data {
         guard let source = Source(symbol) else {
             throw StructureError("代码 \(symbol) 没有 K 线来源")
         }
@@ -59,10 +60,10 @@ public final class StructureService: Sendable {
                     if let error = snapshot?.error { throw StructureError(error) }
                 }
                 tail = try history.liveTail(after: last, quote: quote?.symbol == symbol ? quote : nil, rights: rights)
+            } else if let minutes, minutes.instrument.symbol == instrument.symbol, minutes.period == period {
+                tail = minutes.bars
             } else {
-                let http = MarketHTTP()
-                defer { http.session.finishTasksAndInvalidate() }
-                tail = try await TencentBars(http: http).minutes(instrument, period: period).bars
+                throw StructureError("没有取到这个级别的分钟线")
             }
         case .tdxIndex(let index):
             tail = try await TdxBars.fetch(index, period: period, client: Self.tdxClient)
@@ -72,9 +73,9 @@ public final class StructureService: Sendable {
     }
 
     /// 仅供打开结构窗口时调用一次。手动操作不受自动补的次数和暂停限制。
-    public func fillDailyGap(for quote: Quote) async throws -> Bool {
-        guard let instrument = Instrument(quote.symbol) else { return false }
-        return try await serialized { try await dailyForQuote(instrument, quote: quote, automatic: false).filled }
+    public func fillDailyGap(for quote: Quote) async throws -> Date? {
+        guard let instrument = Instrument(quote.symbol) else { return nil }
+        return try await serialized { try await dailyForQuote(instrument, quote: quote, automatic: false).history.fetchedAt }
     }
 
     /// 自选报价同时驱动收盘落盘和新低判断。没有日线包副本时等加入自选或重算，不打开日线包。
@@ -97,7 +98,7 @@ public final class StructureService: Sendable {
     }
 
     private func dailyForQuote(_ instrument: Instrument, quote: Quote, automatic: Bool) async throws
-        -> (history: DailyHistory, day: String, rights: Rights?, filled: Bool) {
+        -> (history: DailyHistory, day: String, rights: Rights?) {
         guard let time = quote.time else { throw StructureError("缺少行情时间") }
         var history = try DailyHistory(instrument, cache: cache)
         let day = MarketTime.day(Date())
@@ -115,7 +116,7 @@ public final class StructureService: Sendable {
             try await history.fill(using: TencentBars(http: http), through: MarketTime.latestClose(.daily, at: time),
                                    marketTime: MarketTime.isoMinute(time), link: link, automatic: automatic)
         }
-        return (history, day, rights, !connected)
+        return (history, day, rights)
     }
 
     private enum Source {
