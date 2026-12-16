@@ -1,11 +1,9 @@
 //! 3 日新低：当天的最低价低于前两个交易日的最低价。下拉菜单和自选管理窗口在名称后面标出（用户 2026-12-16）。
 
-use std::collections::BTreeMap;
-
-use chrono::{NaiveDate, NaiveTime};
+use chrono::NaiveDate;
 use serde::Deserialize;
 
-use crate::{Period, Rights, Row, adjustment_steps, closed_bars, forward_adjust};
+use crate::{Rights, Row, daily::previous_days};
 
 #[derive(Deserialize)]
 pub struct ThreeDayLowInput {
@@ -21,36 +19,17 @@ pub struct ThreeDayLowInput {
 
 /// 前两个交易日按当天的价格基准前复权后再比，除权除息前后的价格才可比。等于不算新低。
 pub fn three_day_low(input: ThreeDayLowInput) -> Result<bool, String> {
-    if !matches!(input.precision, 2 | 3) {
-        return Err("价格精度必须为两位或三位".into());
-    }
     if !input.low.is_finite() || input.low <= 0.0 {
         return Err("当天的最低价无效".into());
     }
     let day = NaiveDate::parse_from_str(&input.day, "%Y-%m-%d")
         .map_err(|_| "行情日期格式无效".to_owned())?;
-    let close = NaiveTime::from_hms_opt(15, 0, 0).unwrap();
-    let before = day.pred_opt().ok_or("行情日期无效")?.and_time(close);
-    let mut bars = closed_bars(input.bars, Period::Daily, before)?;
+    let bars = previous_days(input.bars, day, input.rights, input.precision, 2)?;
     if bars.len() < 2 {
         return Err("缺前两个交易日的日线".into());
     }
 
-    let steps = match input.rights {
-        Some(rights) => {
-            // 除息的比例要用除息日前一天的收盘价，所以整段日线都交给它。
-            let periods = BTreeMap::from([(Period::Daily, bars)]);
-            let steps = adjustment_steps(rights, &periods, day.and_time(close))?;
-            bars = periods.into_values().next().unwrap();
-            Some(steps)
-        }
-        None => None,
-    };
-    let mut previous = bars.split_off(bars.len() - 2);
-    if let Some(steps) = steps {
-        forward_adjust(&mut previous, &steps, input.precision)?;
-    }
-
+    let previous = &bars[bars.len() - 2..];
     let scale = 10_f64.powi(input.precision as i32);
     let ticks = |price: f64| (price * scale).round() as i64;
     let floor = previous.iter().map(|bar| ticks(bar.row.3)).min().unwrap();

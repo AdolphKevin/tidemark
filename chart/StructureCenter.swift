@@ -21,6 +21,7 @@ final class StructureCenter {
     }
 
     private let service: StructureService
+    var onDailyHistoryChanged: ((String) -> Void)?
     private var inFlight: [String: Task<Data, Error>] = [:]
     private var queue: [Security] = []
     private var active = 0
@@ -58,6 +59,7 @@ final class StructureCenter {
         do {
             let data = try await task.value
             inFlight[symbol] = nil
+            onDailyHistoryChanged?(symbol)
             NotificationCenter.default.post(name: .structureViewUpdated, object: symbol, userInfo: ["data": data])
             return data
         } catch {
@@ -69,9 +71,13 @@ final class StructureCenter {
     }
 
     /// 最新 K 线接到上次算好的结构后面（结构不重算），返回这个级别的 `{bars, ma, macd}`。
-    func live(_ symbol: String, level: String, view: Data) async throws -> Data {
+    func live(_ symbol: String, level: String, view: Data, quote: Quote? = nil) async throws -> Data {
         let service = self.service
-        return try await Task.detached { try await service.live(symbol: symbol, level: level, view: view) }.value
+        return try await Task.detached { try await service.live(symbol: symbol, level: level, view: view, quote: quote) }.value
+    }
+
+    func fillDailyGap(for quote: Quote) async throws {
+        if try await service.fillDailyGap(for: quote) { onDailyHistoryChanged?(quote.symbol) }
     }
 
     /// 把这些票的分钟线取回来并入缓存，一只一只取；不算结构，不发通知。

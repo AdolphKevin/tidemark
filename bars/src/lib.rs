@@ -1,7 +1,9 @@
 mod adjustment;
+mod daily;
 mod three_day_low;
 
 pub use adjustment::{Rights, adjustment_steps, forward_adjust};
+pub use daily::{DailyLink, daily_connects};
 pub use three_day_low::{ThreeDayLowInput, three_day_low};
 
 use chrono::{NaiveDate, NaiveDateTime};

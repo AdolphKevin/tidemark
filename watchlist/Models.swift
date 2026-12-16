@@ -392,9 +392,14 @@ public struct Quote: Equatable, Sendable {
     public let amount: Double?
     /// 当天到现在的最低价；还没成交（停牌、开盘前）或行情源没给时为 nil。用来判断 3 日新低。
     public let low: Double?
+    /// 今开、当日最高和累计成交量（手）。通达信自编指数不使用这些字段。
+    public let open: Double?
+    public let high: Double?
+    public let volume: Double?
 
     public init(symbol: String, name: String, price: String, previousClose: String,
-                change: String, changePercent: Double, time: Date?, amount: Double? = nil, low: Double? = nil) {
+                change: String, changePercent: Double, time: Date?, amount: Double? = nil, low: Double? = nil,
+                open: Double? = nil, high: Double? = nil, volume: Double? = nil) {
         self.symbol = symbol
         self.name = name
         self.price = price
@@ -404,6 +409,9 @@ public struct Quote: Equatable, Sendable {
         self.time = time
         self.amount = amount
         self.low = low.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        self.open = open
+        self.high = high
+        self.volume = volume
     }
 
     /// 停牌或开盘前，行情源给出的现价是 0。

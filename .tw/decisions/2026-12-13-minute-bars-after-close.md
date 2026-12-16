@@ -2,6 +2,7 @@
 title: "收盘后 2 分钟自动补自选的分钟线；新取的接不上本地历史时，之前的历史不再用"
 scope: ["self:bars/**", "self:chart/StructureCenter.swift", "self:app/StatusController.swift", "self:app/Format.swift"]
 source: ["self:README.md", "self:AGENTS.md"]
+verified: {"self": {"commit": "790fb5e8b7c527f8a583012a6150121c43432468", "date": "2026-12-16"}}
 status: "accepted"
 tags: ["分钟线", "历史行情", "缓存", "断档", "收盘后", "补 K 线", "800 根", "历史延续"]
 symbols: ["StructureService.updateBars", "StructureService.merging", "StructureCenter.updateBars", "MarketClock.nextBarsUpdate", "StatusController.updateBarsIfDue"]
@@ -14,7 +15,7 @@ related: ["decisions/2026-12-08-structure-market-data.md", "decisions/2026-12-08
 用户确认（2026-12-13）：
 
 - **收盘后自动补**：潮痕开着时，每个工作日下午收盘后 2 分钟把全部自选的分钟线取回来并入缓存，一只一只取。启动时先补一次；睡眠时错过的，唤醒后补。只取数，不算结构，不动上次算好的结构，不发通知；正在重算的票跳过。有票没取成时不记成已补，下次启动、唤醒或收盘后再取。不识别节假日，节假日取回来的还是原来那些 K 线。
-- **日线不在这里补**：沪深京证券的日线随时能从通达信离线包和腾讯取全，自编指数的日线第一次取全部历史。
+- **分钟线任务只补分钟线**。沪深京证券由收盘报价续上日线，补缺见[结构行情缓存](2026-12-08-structure-market-data.md)。自编指数的日线第一次取全部历史。
 - **断档后之前的历史不再用**：新取的一段和本地历史有重叠才接上，重叠的部分用新取的；没有重叠就是中间断了档，只留新取的这一段。各级别分开判断，5 分断了不影响 15 分、30 分。
 
 ## 备选

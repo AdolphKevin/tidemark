@@ -29,19 +29,21 @@ enum ThreeDayLowBadge {
 }
 
 /// 哪些自选当天创了 3 日新低：当天最低价低于前两个交易日的最低价（用户 2026-12-16）。
-/// 前两天的日线每只票每天取一次，一只一只取；报价每刷新一轮重新判断一次，比较交给 Rust。
-/// 取不到或判断不了的票不标，写进日志，过几分钟随下一轮报价重取。
+/// 报价换日或收盘后再读日线缓存。自动补的次数和全局 30 分钟暂停由日线缓存统一记录，
+/// 暂停期间照常处理其他票的本地日线和收盘报价。通达信自编指数仍每天取一次。
 @MainActor
 final class ThreeDayLows {
     private let service = StructureService()
     private var symbols: [String] = []
     private var quotes: [String: Quote] = [:]
     private var references: [String: ThreeDayLowReference] = [:]
-    private var retryAfter: [String: Date] = [:]
+    private var latest: [String: ThreeDayLowReference.Key] = [:]
+    private var processed: [String: ThreeDayLowReference.Key] = [:]
+    /// 因暂停还没有发出补缺请求的票，到期随报价再处理。
+    private var deferred: [String: Date] = [:]
     /// 判断出错已经记过日志的票，换了前两天的日线再记。
     private var reported: Set<String> = []
     private var loader: Task<Void, Never>?
-    private static let retryDelay: TimeInterval = 5 * 60
 
     private(set) var marked: Set<String> = []
     /// 标记有变化时调用，菜单和自选管理窗口据此重画。
@@ -52,8 +54,28 @@ final class ThreeDayLows {
         self.symbols = symbols.filter(StructureService.supportsStructure(symbol:))
         self.quotes = quotes
         let kept = Set(self.symbols)
+        processed = processed.filter { kept.contains($0.key) }
+        deferred = deferred.filter { kept.contains($0.key) }
         references = references.filter { kept.contains($0.key) }
+        let now = Date()
+        latest = quotes.mapValues { ThreeDayLowReference.Key($0, at: now) }
+        for symbol in self.symbols {
+            guard let key = latest[symbol] else { continue }
+            if processed[symbol]?.sharesHistory(with: key) != true { references[symbol] = nil }
+            if let until = deferred[symbol], until <= now {
+                processed[symbol] = nil
+                deferred[symbol] = nil
+            }
+        }
         evaluate()
+        loadMissing()
+    }
+
+    /// 手动操作补全缓存后立即恢复判断，休市时也不必等下一次报价。
+    func historyChanged(_ symbol: String) {
+        guard !TdxIndexes.contains(symbol) else { return }
+        processed[symbol] = nil
+        deferred[symbol] = nil
         loadMissing()
     }
 
@@ -76,33 +98,32 @@ final class ThreeDayLows {
 
     private func loadMissing() {
         guard loader == nil else { return }
-        let now = Date()
-        let pending = symbols.filter { symbol in
-            references[symbol]?.isCurrent(at: now) != true && (retryAfter[symbol] ?? .distantPast) <= now
-        }
+        let pending = symbols.filter { latest[$0] != nil && processed[$0] != latest[$0] }
         guard !pending.isEmpty else { return }
         loader = Task { [weak self, service] in
             for symbol in pending {
-                if Task.isCancelled { break }
-                let result: Result<ThreeDayLowReference, Error>
+                guard let self, !Task.isCancelled else { return }
+                guard let quote = quotes[symbol], let key = latest[symbol], symbols.contains(symbol) else { continue }
+                processed[symbol] = key
+                deferred[symbol] = nil
                 do {
-                    result = .success(try await service.threeDayLowReference(symbol: symbol))
-                } catch {
-                    result = .failure(error)
-                }
-                guard let self else { return }
-                switch result {
-                case .success(let reference):
+                    let reference = try await service.threeDayLowReference(for: quote)
+                    guard processed[symbol] == key, latest[symbol] == key else { continue }
                     references[symbol] = reference
-                    retryAfter[symbol] = nil
                     reported.remove(symbol)
-                    evaluate()
-                case .failure(let error):
-                    retryAfter[symbol] = Date().addingTimeInterval(Self.retryDelay)
-                    NSLog("潮痕：%@ 前两天的日线没取到，不标 3 日新低：%@", symbol, error.localizedDescription)
+                } catch {
+                    guard processed[symbol] == key, latest[symbol] == key else { continue }
+                    references[symbol] = nil
+                    if let pause = error as? DailyFillPaused {
+                        deferred[symbol] = pause.until
+                    } else {
+                        if TdxIndexes.contains(symbol) { deferred[symbol] = Date().addingTimeInterval(30 * 60) }
+                        NSLog("潮痕：%@ 前两天的日线没取到，不标 3 日新低：%@", symbol, error.localizedDescription)
+                    }
                 }
+                evaluate()
             }
-            // 取的时候新加进自选的票接着取；没取成的要等重试时间，不会在这里打转。
+            // 取数过程中有新自选、换日、收盘或手动补全，再处理一次最新报价。
             self?.loader = nil
             self?.loadMissing()
         }

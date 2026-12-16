@@ -22,7 +22,7 @@ public final class StructureService: Sendable {
     }
 
     /// 把分钟线取回来并入缓存，不算结构，也不动上次算好的结构。
-    /// 分钟线只能取到最近 800 根，隔久了不取就接不上；日线随时能取全，不在这里补。
+    /// 分钟线只能取到最近 800 根，隔久了不取就接不上；日线由报价续上。
     public func updateBars(symbol: String) async throws {
         guard let source = Source(symbol) else {
             throw StructureError("代码 \(symbol) 没有 K 线来源")
@@ -36,9 +36,8 @@ public final class StructureService: Sendable {
         return cache.data(viewKey(source))
     }
 
-    /// 上次算好的结构之后的最新 K 线（含还没收盘的一根）接到这个级别后面，返回 Rust 算好的 `{bars, ma, macd}`。
-    /// 结构不重算，也不写缓存。沪深京证券用腾讯补最新 K 线，自编指数用通达信行情服务器。
-    public func live(symbol: String, level key: String, view: Data) async throws -> Data {
+    /// 上次结构之后的 K 线（含未收盘的一根）。沪深京日线只读本地缓存和批量报价。
+    public func live(symbol: String, level key: String, view: Data, quote: Quote? = nil) async throws -> Data {
         guard let source = Source(symbol) else {
             throw StructureError("代码 \(symbol) 没有 K 线来源")
         }
@@ -51,15 +50,20 @@ public final class StructureService: Sendable {
         let rights: Rights?
         switch source {
         case .securities(let instrument):
-            let http = MarketHTTP()
-            defer { http.session.finishTasksAndInvalidate() }
-            let tencent = TencentBars(http: http)
-            let window = try await (period == .daily
-                ? tencent.dailyGap(instrument, from: last, through: MarketTime.day(Date()))
-                : tencent.minutes(instrument, period: period))
             let snapshot: SinaRights.Snapshot? = instrument.kind == .index ? nil : cache.read("\(instrument.symbol)-rights.json")
-            tail = window.bars
             rights = snapshot?.rights
+            if period == .daily {
+                let history = try DailyHistory(instrument, cache: cache)
+                if instrument.kind != .index {
+                    guard snapshot?.day == MarketTime.day(Date()) else { throw StructureError("尚未取到今天的除权资料") }
+                    if let error = snapshot?.error { throw StructureError(error) }
+                }
+                tail = try history.liveTail(after: last, quote: quote?.symbol == symbol ? quote : nil, rights: rights)
+            } else {
+                let http = MarketHTTP()
+                defer { http.session.finishTasksAndInvalidate() }
+                tail = try await TencentBars(http: http).minutes(instrument, period: period).bars
+            }
         case .tdxIndex(let index):
             tail = try await TdxBars.fetch(index, period: period, client: Self.tdxClient)
             rights = nil
@@ -67,36 +71,51 @@ public final class StructureService: Sendable {
         return try RustStructure.live(.init(period: period, bars: frozen, tail: tail, rights: rights))
     }
 
-    /// 3 日新低要的近期日线（不复权）和除权资料，只取数，不算结构、不动结构缓存。前复权和比较在 Rust 里做。
-    /// 沪深京证券的日线取腾讯最近一段（前两天都在腾讯补通达信日线包的那段里），除权资料取新浪，和算结构共用当天的缓存；
-    /// 通达信自编指数取通达信行情服务器，不复权。和算结构一样排队，免得同时写除权资料的缓存。
-    public func threeDayLowReference(symbol: String) async throws -> ThreeDayLowReference {
-        guard let source = Source(symbol) else {
-            throw StructureError("代码 \(symbol) 没有 K 线来源")
+    /// 仅供打开结构窗口时调用一次。手动操作不受自动补的次数和暂停限制。
+    public func fillDailyGap(for quote: Quote) async throws -> Bool {
+        guard let instrument = Instrument(quote.symbol) else { return false }
+        return try await serialized { try await dailyForQuote(instrument, quote: quote, automatic: false).filled }
+    }
+
+    /// 自选报价同时驱动收盘落盘和新低判断。没有日线包副本时等加入自选或重算，不打开日线包。
+    public func threeDayLowReference(for quote: Quote) async throws -> ThreeDayLowReference {
+        guard let source = Source(quote.symbol) else {
+            throw StructureError("代码 \(quote.symbol) 没有 K 线来源")
         }
-        let now = Date()
-        let day = MarketTime.day(now)
         return try await serialized {
             switch source {
             case .securities(let instrument):
-                let http = MarketHTTP()
-                defer { http.session.finishTasksAndInvalidate() }
-                // 前两个交易日加上长假，二十天足够。
-                let from = MarketTime.day(now.addingTimeInterval(-20 * 86_400))
-                let window = try await TencentBars(http: http).dailyGap(instrument, from: from, through: day)
-                var rights: Rights?
-                if instrument.kind != .index {
-                    let snapshot = try await SinaRights(http: http, cache: cache).snapshot(instrument, day: day)
-                    if let error = snapshot.error { throw StructureError(error) }
-                    rights = snapshot.rights
-                }
-                return ThreeDayLowReference(day: day, bars: window.bars, rights: rights, precision: instrument.precision)
+                var daily = try await dailyForQuote(instrument, quote: quote, automatic: true)
+                if quote.isClosingQuote { try daily.history.storeClose(quote) }
+                return ThreeDayLowReference(day: daily.day, bars: Array(daily.history.bars.suffix(3)),
+                                            rights: daily.rights, precision: instrument.precision)
             case .tdxIndex(let index):
-                // 一页就是 800 根，每轮报价都要交给 Rust，只留最近一段。
                 let bars = try await TdxBars.fetch(index, period: .daily, client: Self.tdxClient)
-                return ThreeDayLowReference(day: day, bars: Array(bars.suffix(30)), rights: nil, precision: 2)
+                return ThreeDayLowReference(day: MarketTime.day(Date()), bars: Array(bars.suffix(30)), rights: nil, precision: 2)
             }
         }
+    }
+
+    private func dailyForQuote(_ instrument: Instrument, quote: Quote, automatic: Bool) async throws
+        -> (history: DailyHistory, day: String, rights: Rights?, filled: Bool) {
+        guard let time = quote.time else { throw StructureError("缺少行情时间") }
+        var history = try DailyHistory(instrument, cache: cache)
+        let day = MarketTime.day(Date())
+        let http = MarketHTTP()
+        defer { http.session.finishTasksAndInvalidate() }
+        var rights: Rights?
+        if instrument.kind != .index {
+            let snapshot = try await SinaRights(http: http, cache: cache).snapshot(instrument, day: day)
+            if let error = snapshot.error { throw StructureError(error) }
+            rights = snapshot.rights
+        }
+        let link = try history.link(to: quote, rights: rights)
+        let connected = try RustStructure.dailyConnects(link)
+        if !connected {
+            try await history.fill(using: TencentBars(http: http), through: MarketTime.latestClose(.daily, at: time),
+                                   marketTime: MarketTime.isoMinute(time), link: link, automatic: automatic)
+        }
+        return (history, day, rights, !connected)
     }
 
     private enum Source {
@@ -124,16 +143,6 @@ public final class StructureService: Sendable {
     private struct ComputedView: Decodable {
         struct Level: Decodable { let bars: [Bar] }
         let levels: [String: Level]
-    }
-
-    private struct Window: Codable {
-        var bars: [Bar]
-        var name: String?
-    }
-
-    private struct Offline: Codable {
-        let version: TdxDaily.Version
-        let bars: [Bar]
     }
 
     private struct ViewStatus: Decodable {
@@ -196,7 +205,7 @@ public final class StructureService: Sendable {
             try Task.checkCancellation()
             do {
                 let observed = MarketTime.latestClose(period, at: now)
-                let window: Window
+                let window: BarWindow
                 switch source {
                 case .securities(let instrument):
                     window = try await (period == .daily
@@ -211,9 +220,9 @@ public final class StructureService: Sendable {
                 throw CancellationError()
             } catch {
                 // A previously verified daily close can still resolve an announcement for minute data.
-                let reference: Offline?
+                let reference: DailyArchive?
                 if case .securities(let instrument) = source, period == .daily {
-                    reference = cache.read(offlineKey(instrument))
+                    reference = cache.read(DailyHistory.archiveKey(instrument))
                 } else {
                     reference = nil
                 }
@@ -255,63 +264,47 @@ public final class StructureService: Sendable {
     }
 
     private func daily(_ instrument: Instrument, tdx: TdxDaily, tencent: TencentBars,
-                       through: String, marketTime: String) async throws -> Window {
+                       through: String, marketTime: String) async throws -> BarWindow {
         let archive = try await tdx.open()
-        let key = offlineKey(instrument)
-        let offline: Offline
-        if let cached: Offline = cache.read(key), cached.version == archive.version {
+        let key = DailyHistory.archiveKey(instrument)
+        let offline: DailyArchive
+        if let cached: DailyArchive = cache.read(key), cached.version == archive.version {
             offline = cached
         } else {
             let raw = try await tdx.bars(instrument, in: archive)
             let bars = try RustStructure.prepare(raw, period: .daily, marketTime: marketTime, archiveSymbol: instrument.symbol)
             guard !bars.isEmpty else { throw StructureError("通达信日线包没有已收盘的 K 线") }
-            offline = Offline(version: archive.version, bars: bars)
+            offline = DailyArchive(version: archive.version, bars: bars)
             try cache.write(offline, as: key)
         }
-        guard let lastOffline = offline.bars.last?.time else { throw StructureError("通达信日线缓存为空") }
-
-        let gapKey = "\(instrument.symbol)-daily-gap.json"
-        var gap: Window = cache.read(gapKey) ?? Window(bars: [])
-        let uncovered = gap.bars.filter { $0.time > lastOffline }
-        let changed = uncovered.count != gap.bars.count
-        gap.bars = uncovered
-        let last = gap.bars.last?.time ?? lastOffline
-        if last < through {
-            let from = try MarketTime.dayAfter(last)
-            let window = try await tencent.dailyGap(instrument, from: from, through: through)
-            let bars = try RustStructure.prepare(window.bars, period: .daily, marketTime: marketTime)
-            gap.bars.append(contentsOf: bars)
-            gap.name = window.name ?? gap.name
-            try cache.write(gap, as: gapKey)
-        } else if changed {
-            try cache.write(gap, as: gapKey)
-        }
-        return Window(bars: offline.bars + gap.bars, name: gap.name)
+        var history = try DailyHistory(instrument, cache: cache, refreshed: offline)
+        try await history.fill(using: tencent, through: through, marketTime: marketTime)
+        return BarWindow(bars: history.bars, name: history.name)
     }
 
     private func minutes(_ instrument: Instrument, period: Period, tencent: TencentBars,
-                         through: String, marketTime: String) async throws -> Window {
+                         through: String, marketTime: String) async throws -> BarWindow {
         let key = "\(instrument.symbol)-\(period.rawValue).json"
-        let previous: Window? = cache.read(key)
+        let previous: BarWindow? = cache.read(key)
         if let previous, let last = previous.bars.last, last.time >= through { return previous }
         let window = try await tencent.minutes(instrument, period: period)
         let incoming = try RustStructure.prepare(window.bars, period: period, marketTime: marketTime)
         guard !incoming.isEmpty else { throw StructureError("腾讯没有返回已收盘的分钟线") }
 
-        let merged = Window(bars: Self.merging(previous?.bars ?? [], with: incoming), name: window.name ?? previous?.name)
+        let merged = BarWindow(bars: Self.merging(previous?.bars ?? [], with: incoming), name: window.name ?? previous?.name)
         try cache.write(merged, as: key)
         return merged
     }
 
-    private func indexBars(_ index: TdxIndex, period: Period, through: String) async throws -> Window {
+    private func indexBars(_ index: TdxIndex, period: Period, through: String) async throws -> BarWindow {
         let key = "\(index.symbol)-\(period.rawValue).json"
-        let previous: Window? = cache.read(key)
+        let previous: BarWindow? = cache.read(key)
         let raw = try await TdxBars.fetch(index, period: period, client: Self.tdxClient,
                                           allHistory: period == .daily && previous == nil)
         let marketTime = period == .daily ? through + " 15:00" : through
         let incoming = try RustStructure.prepare(raw, period: period, marketTime: marketTime)
         guard !incoming.isEmpty else { throw StructureError("通达信行情服务器没有返回已收盘的 K 线") }
-        let merged = Window(bars: Self.merging(previous?.bars ?? [], with: incoming), name: index.name)
+        let merged = BarWindow(bars: Self.merging(previous?.bars ?? [], with: incoming), name: index.name)
         try cache.write(merged, as: key)
         return merged
     }
@@ -327,6 +320,5 @@ public final class StructureService: Sendable {
         return bars.values.sorted { $0.time < $1.time }
     }
 
-    private func offlineKey(_ instrument: Instrument) -> String { "\(instrument.symbol)-daily-tdx.json" }
     private func viewKey(_ source: Source) -> String { "\(source.symbol)-view.json" }
 }

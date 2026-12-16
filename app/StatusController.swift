@@ -72,6 +72,9 @@ final class StatusController: NSObject, NSMenuDelegate {
             self?.updateMenu()
             self?.watchlistWindow?.model.quotesChanged()
         }
+        structures.onDailyHistoryChanged = { [weak self] symbol in
+            self?.threeDayLows.historyChanged(symbol)
+        }
         notifier.setUp()
         DockPresence.icon = settings.appIcon
         registerHotKey()
@@ -178,6 +181,9 @@ final class StatusController: NSObject, NSMenuDelegate {
             quotes.merge(fresh) { $1 }
             lastUpdate = Date()
             threeDayLows.update(symbols: settings.watchlist.map(\.symbol), quotes: quotes)
+            for (symbol, controller) in structureWindows {
+                if let quote = fresh[symbol] { controller.updateQuote(quote) }
+            }
             let missing = requested.filter { fresh[$0] == nil }.count
             problem = missing > 0 ? "\(missing) 只没有取到报价" : nil
             syncNames(with: fresh)
@@ -720,6 +726,7 @@ final class StatusController: NSObject, NSMenuDelegate {
             return
         }
         let controller = StructureWindowController(security: security, center: structures)
+        if let quote = quotes[symbol] { controller.updateQuote(quote) }
         controller.onClose = { [weak self] in self?.structureWindows[symbol] = nil }
         structureWindows[symbol] = controller
         controller.present()

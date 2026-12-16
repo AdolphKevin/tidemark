@@ -112,7 +112,18 @@ enum MarketTime {
         format(date, as: "yyyy-MM-dd HH:mm", in: zone)
     }
 
-    static func day(_ date: Date) -> String { format(date, as: "yyyy-MM-dd", in: shanghai) }
+    // 每一轮报价都要核对每只票的行情日期，复用固定的北京时间格式。
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = shanghai
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    static func day(_ date: Date) -> String { dayFormatter.string(from: date) }
+
+    static func isAfterClose(_ date: Date) -> Bool { calendar.component(.hour, from: date) >= 15 }
 
     static func format(_ date: Date, as pattern: String, in zone: TimeZone) -> String {
         let formatter = DateFormatter()
@@ -123,11 +134,7 @@ enum MarketTime {
     }
 
     static func dayAfter(_ text: String) throws -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = shanghai
-        formatter.dateFormat = "yyyy-MM-dd"
-        guard let date = formatter.date(from: text),
+        guard let date = dayFormatter.date(from: text),
               let next = calendar.date(byAdding: .day, value: 1, to: date) else {
             throw StructureError("缓存中的日线日期无效")
         }

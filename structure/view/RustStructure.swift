@@ -32,6 +32,15 @@ enum RustStructure {
         let rights: Rights?
     }
 
+    struct DailyLink: Encodable {
+        let day: String
+        let previousClose: Double
+        let precision: Int
+        var bars: [Bar]
+        let rights: Rights?
+        let minuteDays: Set<String>
+    }
+
     struct ThreeDayLow: Encodable {
         let day: String
         let low: Double
@@ -55,6 +64,11 @@ enum RustStructure {
     static func compute(_ input: Input) throws -> Data { try call(tidemark_structure_compute, input: input) }
 
     static func live(_ input: Live) throws -> Data { try call(tidemark_structure_live, input: input) }
+
+    static func dailyConnects(_ input: DailyLink) throws -> Bool {
+        struct Result: Decodable { let connected: Bool }
+        return try JSONDecoder().decode(Result.self, from: call(tidemark_bars_daily_connects, input: input)).connected
+    }
 
     static func threeDayLow(_ input: ThreeDayLow) throws -> Bool {
         let decoder = JSONDecoder()

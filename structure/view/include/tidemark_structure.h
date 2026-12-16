@@ -6,6 +6,7 @@
 char *tidemark_structure_compute(const char *input);
 char *tidemark_bars_prepare(const char *input);
 char *tidemark_structure_live(const char *input);
+char *tidemark_bars_daily_connects(const char *input);
 char *tidemark_bars_three_day_low(const char *input);
 void tidemark_structure_free(char *output);
 

@@ -4,7 +4,7 @@ import WebKit
 
 /// 一只票的结构窗口：原生窗口里嵌入 chart/web 的图表页（K 线、均线、成交量、MACD、笔、线段、中枢、画图与导出）。
 /// 打开时先显示上次算好的结果；没有就算一次。页面里点「重算」、导出画图都通过消息回到这里处理。
-/// 结构只在重算时更新；窗口开着时每 5 秒取一次正在看的级别和日线的最新 K 线，接在结构后面显示（均线、MACD 跟着算）。
+/// 沪深京日线随报价更新，分钟线和通达信自编指数每 5 秒刷新。只重算均线、MACD。
 /// Tab 由页面自己处理；Caps Lock 的灯由这里读系统状态告诉页面：灯灭显示结构，灯亮隐藏。
 @MainActor
 final class StructureWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
@@ -25,6 +25,14 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
     /// 取数途中切了级别或换了结构：这次取完马上再取一次。
     private var liveAgain = false
     private var liveTimer: Timer?
+    private var usesQuote: Bool { !TdxIndexes.contains(security.symbol) }
+    private var quote: Quote?
+    private var checkDailyOnOpen = true
+    private var dailyInFlight = false
+    private var dailyPending = false
+    private var openingFailure: String?
+    private var dailyNote: String?
+    private var levelNote: String?
     private static let liveInterval: TimeInterval = 5
     private var flagsMonitor: Any?
     private var observers: [NSObjectProtocol] = []
@@ -123,6 +131,8 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
         case "level":
             if let key = message["level"] as? String, key != level {
                 level = key
+                levelNote = nil
+                showLiveNote()
                 refreshLive()
             }
         case "export":
@@ -142,12 +152,72 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
         view = data
         generation += 1
         liveFetched = []
+        dailyPending = true
+        dailyNote = nil
+        levelNote = nil
+        openingFailure = nil
         webView.callAsyncJavaScript("TidemarkChart.load(JSON.parse(payload))",
                                     arguments: ["payload": json], in: nil, in: .page, completionHandler: nil)
         startLive()
     }
 
     // MARK: - 最新 K 线
+
+    func updateQuote(_ quote: Quote) {
+        guard usesQuote else { return }
+        self.quote = quote
+        dailyPending = true
+        refreshDaily()
+    }
+
+    /// 只在打开窗口后的第一份报价检查缺口。后续报价、切级别、露出窗口都只读缓存。
+    private func refreshDaily() {
+        guard usesQuote, dailyPending, !dailyInFlight, let view, pageReady,
+              window?.occlusionState.contains(.visible) == true else { return }
+        dailyPending = false
+        dailyInFlight = true
+        let generation = self.generation
+        let symbol = security.symbol
+        let quote = self.quote
+        Task { [weak self, center] in
+            do {
+                if let quote, quote.time != nil, self?.checkDailyOnOpen == true {
+                    self?.checkDailyOnOpen = false
+                    do {
+                        try await center.fillDailyGap(for: quote)
+                    } catch {
+                        self?.openingFailure = StructureCenter.message(for: error)
+                        throw error
+                    }
+                }
+                let data = try await center.live(symbol, level: "1d", view: view, quote: quote)
+                if let self, generation == self.generation {
+                    self.updateLevel("1d", data)
+                    self.openingFailure = nil
+                    self.dailyNote = quote?.time == nil ? "没有取到报价时间" : nil
+                }
+            } catch {
+                if let self, generation == self.generation {
+                    self.dailyNote = self.openingFailure ?? StructureCenter.message(for: error)
+                }
+            }
+            guard let self else { return }
+            self.dailyInFlight = false
+            self.showLiveNote()
+            self.refreshDaily()
+        }
+    }
+
+    private func updateLevel(_ key: String, _ data: Data) {
+        if let json = String(data: data, encoding: .utf8) {
+            liveCall("TidemarkChart.updateLevel(key, JSON.parse(payload))", ["key": key, "payload": json])
+        }
+    }
+
+    private func showLiveNote() {
+        let note = levelNote ?? dailyNote.map { level == "1d" ? $0 : "日线（\($0)）" }
+        liveCall("TidemarkChart.setLiveNote(text)", ["text": note.map { "最新 K 线没取到：" + $0 } ?? NSNull()])
+    }
 
     private func startLive() {
         if liveTimer == nil {
@@ -161,6 +231,7 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
     /// 交易时段（含收盘后 90 秒，拿到收盘那一根）每次都取；休市时每个级别只取一次。窗口被遮住或缩到程序坞时不取。
     /// 正在取时，定时器这一拍跳过；切级别、换结构、窗口露出来时等这次取完马上再取。
     private func refreshLive(again: Bool = true) {
+        refreshDaily()
         if liveInFlight {
             if again { liveAgain = true }
             return
@@ -168,11 +239,13 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
         guard let view, pageReady, window?.occlusionState.contains(.visible) == true else { return }
         let now = Date()
         let trading = MarketClock.isTradingTime(now) || MarketClock.isTradingTime(now.addingTimeInterval(-90))
-        let keys = (level == "1d" ? ["1d"] : [level, "1d"]).filter { trading || !liveFetched.contains($0) }
+        let levels = level == "1d" ? ["1d"] : [level, "1d"]
+        let keys = levels.filter { !(usesQuote && $0 == "1d") && (trading || !liveFetched.contains($0)) }
         guard !keys.isEmpty else { return }
         liveInFlight = true
         let symbol = security.symbol
         let generation = self.generation
+        let requested = level
         Task { [weak self, center] in
             var note: String?
             for key in keys {
@@ -180,18 +253,16 @@ final class StructureWindowController: NSWindowController, NSWindowDelegate, WKN
                     let data = try await center.live(symbol, level: key, view: view)
                     guard let self, self.generation == generation else { break }
                     self.liveFetched.insert(key)
-                    if let json = String(data: data, encoding: .utf8) {
-                        self.liveCall("TidemarkChart.updateLevel(key, JSON.parse(payload))",
-                                      ["key": key, "payload": json])
-                    }
+                    self.updateLevel(key, data)
                 } catch {
                     if key == keys.first { note = StructureCenter.message(for: error) }
                 }
             }
             guard let self else { return }
             self.liveInFlight = false
-            if self.generation == generation {
-                self.liveCall("TidemarkChart.setLiveNote(text)", ["text": note.map { "最新 K 线没取到：" + $0 } ?? NSNull()])
+            if self.generation == generation, self.level == requested {
+                self.levelNote = note
+                self.showLiveNote()
             }
             if self.liveAgain {
                 self.liveAgain = false
