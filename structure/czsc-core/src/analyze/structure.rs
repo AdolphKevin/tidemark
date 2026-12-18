@@ -100,6 +100,7 @@ fn pen_zone_seed(bis: &[BI], start: usize) -> Option<((f64, f64), SeedEvidence)>
     if first.direction == entry.direction
         || second.direction == first.direction
         || third.direction != first.direction
+        || crosses_entry_origin(entry, first)
     {
         return None;
     }
@@ -357,13 +358,6 @@ fn crosses_entry_origin(entry: &BI, pen: &BI) -> bool {
         Direction::Up => component_low(pen) < origin,
         Direction::Down => component_high(pen) > origin,
     }
-}
-
-/// 首组三笔越过进入笔起点时不立候选（课程 06.3）。
-fn entry_undone(bis: &[BI], entry: usize) -> bool {
-    bis[entry + 1..=entry + 3]
-        .iter()
-        .any(|pen| crosses_entry_origin(&bis[entry], pen))
 }
 
 /// 中枢候选：进入笔和首组三笔已定，核心固定，等同向的出中枢笔。
@@ -660,6 +654,18 @@ impl PenZoneState {
             *latest_upgrade = None;
         }
 
+        // 第三笔可能先完成反向重叠，再越过进入笔起点，甚至越过旧候选的极值。
+        // 第一笔未越过起点时，重叠区受第一笔限制，第三笔延伸越过起点也不改变它。
+        // 先用这段重叠淘汰反向旧候选，再判断同一笔能否出中枢（春秋电子 30 分 B40）。
+        let entry = current - 3;
+        let seed = pen_zone_seed(bis, entry + 1);
+        if let Some(((low, high), ref evidence)) = seed {
+            candidates.retain(|older| {
+                older.evidence.entry_direction == evidence.entry_direction
+                    || ranges_intersect(older.low, older.high, low, high)
+            });
+        }
+
         // 候选逐笔前进，出中枢即成立；同一根笔上有多个候选成立时取进入笔最早的。
         let mut established = None;
         let mut pending = Vec::with_capacity(candidates.len());
@@ -811,20 +817,18 @@ impl PenZoneState {
             zones.push(zone);
         }
 
-        let entry = current - 3;
-        if entry_undone(bis, entry) {
-            return;
-        }
-        let Some(((low, high), evidence)) = pen_zone_seed(bis, entry + 1) else {
+        let Some(((low, high), evidence)) = seed else {
             return;
         };
+        // 第二笔与进入笔同向。第一笔已在找重叠时检查，第三笔越过起点只推翻新候选。
+        if crosses_entry_origin(&bis[entry], &bis[current]) {
+            return;
+        }
         let components = &bis[entry + 1..=entry + 3];
-        let detached_from =
-            |older: &ZoneCandidate| !ranges_intersect(older.low, older.high, low, high);
         // 同向的旧候选仍按新候选首组三笔是否回到旧核心判断归属。
         let inside_older = candidates.iter().any(|older| {
             older.evidence.entry_direction == evidence.entry_direction
-                && detached_from(older)
+                && !ranges_intersect(older.low, older.high, low, high)
                 && components
                     .iter()
                     .any(|bi| intersects(older.low, older.high, bi))
@@ -832,12 +836,6 @@ impl PenZoneState {
         if inside_older {
             return;
         }
-        // 分离的反向新核心一旦形成，尚未同向离开的旧候选就作废（用户 2026-12-10）。
-        // 此后再判断新核心能否相对末中枢另立。
-        candidates.retain(|older| {
-            older.evidence.entry_direction == evidence.entry_direction || !detached_from(older)
-        });
-
         // 用户 2026-12-11：先按定义分解，再看相邻核心是否重叠、是否维持。
         // 把末中枢出中枢后的反方向进入视为另一段走势，是 Claude 的读法，待用户确认。
         let reverse_walk = zones.last().is_some_and(|previous| {

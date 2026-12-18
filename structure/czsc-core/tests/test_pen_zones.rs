@@ -421,6 +421,75 @@ fn detached_reverse_core_drops_a_pending_candidate_even_when_it_is_not_listed_it
     assert_eq!(cores(&after.zones), [(12.0, 14.0)]);
 }
 
+// 春秋电子 30 分钟（2026-12-18），从 B32 开始。B40 先与 B38、B39 重叠出
+// 10.59–11.00，再越过 B37 起点 11.89 和原候选最高点 11.96。逐次延伸和直接
+// 计算到最后都不能重新立出原 Z4，B40 仍能作为下一组的进入笔。下跌方向对称。
+#[test]
+fn extending_the_third_pen_cannot_restore_a_replaced_candidate() {
+    for sign in [1.0, -1.0] {
+        let analyze = |end, tail: &[f64]| {
+            let mut values = vec![
+                9.84, 11.25, 10.04, 11.96, 11.24, 11.89, 10.45, 11.0, 10.59, end,
+            ];
+            values.extend_from_slice(tail);
+            values.iter_mut().for_each(|p| *p *= sign);
+            derive_structure_analysis(&confirmed(&values)).unwrap()
+        };
+        for end in [11.83, 11.89] {
+            let a = analyze(end, &[]);
+            assert!(a.zones.is_empty());
+            assert_eq!(a.forming_zones.len(), 1);
+            assert_eq!(a.forming_zones[0].evidence.entry_component, 5);
+        }
+        for end in [11.90, 11.96, 12.60, 13.83] {
+            let a = analyze(end, &[]);
+            assert!(a.zones.is_empty(), "end={end}, sign={sign}");
+            assert!(a.forming_zones.is_empty(), "end={end}, sign={sign}");
+        }
+        let a = analyze(13.83, &[12.43, 13.96, 12.49]);
+        assert!(a.zones.is_empty());
+        assert_eq!(a.forming_zones.len(), 1);
+        assert_eq!(a.forming_zones[0].evidence.entry_component, 8);
+        assert_eq!(a.forming_zones[0].evidence.first_three, [9, 10, 11]);
+    }
+}
+
+#[test]
+fn only_a_detached_overlap_with_an_intact_entry_can_replace_a_candidate() {
+    // B38 刚碰到原下沿时两个区间相交，B40 仍能完成原中枢。
+    let touching = [
+        9.84, 11.25, 10.04, 11.96, 11.24, 11.89, 10.45, 11.24, 10.59, 13.83,
+    ];
+    let a = derive_structure_analysis(&confirmed(&touching)).unwrap();
+    assert_eq!(a.zones.len(), 1);
+    assert_eq!(a.zones[0].evidence.entry_component, 0);
+    assert_eq!(a.zones[0].evidence.exit_component, Some(8));
+
+    // 尾部 12.5→11.5 向下进入，第一笔到 13 已过 12.5。
+    // 后三笔虽重叠在 11.6–11.9，也不能推翻 12–15。
+    let broken = [10.0, 15.0, 12.0, 16.0, 11.0, 12.5, 11.5, 13.0, 11.6, 11.9];
+    let a = derive_structure_analysis(&confirmed(&broken)).unwrap();
+    assert!(a.zones.is_empty());
+    assert_eq!(a.forming_zones.len(), 1);
+    assert_eq!(a.forming_zones[0].evidence.entry_component, 0);
+}
+
+// 春秋电子日线 Z19 的第一种划分仍成立。B136 是三卖，B137 是三卖后的离开笔。
+#[test]
+fn chunqiu_daily_keeps_the_first_zone_and_its_third_sell() {
+    let values = [32.32, 22.22, 30.49, 16.42, 22.42, 16.80, 20.99, 10.69];
+    let a = derive_structure_analysis(&confirmed(&values)).unwrap();
+    assert_eq!(a.zones.len(), 1);
+    let z = &a.zones[0];
+    assert_eq!((z.low, z.high), (22.22, 22.42));
+    assert_eq!(z.evidence.first_three, [1, 2, 3]);
+    assert_eq!(
+        z.lifecycle.termination_type,
+        Some(ThirdPointKind::ThirdSell)
+    );
+    assert_eq!(z.lifecycle.retest_component, Some(5));
+}
+
 // 用户 2026-12-11（瑞芯微日线，Z12、Z13、Z14 连着重叠，程序标 Z13 维持中）：“不能简单的理解成‘新中枢
 // 只要还和原来维持的中枢重叠，就继续看原来那个，不重叠了才换’，而是要看从这一整段的走势来看。如果是
 // 上涨走势，那就是看最开始那个上涨中枢的维持。如果是下跌走势，那就是看最开始那个下跌中枢的维持。”
