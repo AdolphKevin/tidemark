@@ -333,6 +333,7 @@ struct EigenFractal {
     exclude_included: bool,
     last_evidence_pen: Option<usize>,
     peak_override: Option<usize>,
+    confirmed_reverse_end: Option<usize>,
     actual_break_flag: bool,
 }
 
@@ -345,6 +346,7 @@ impl EigenFractal {
             exclude_included: true,
             last_evidence_pen: None,
             peak_override: None,
+            confirmed_reverse_end: None,
             actual_break_flag: true,
         }
     }
@@ -360,6 +362,7 @@ impl EigenFractal {
         self.elements = vec![None, None, None];
         self.pens.clear();
         self.last_evidence_pen = None;
+        self.confirmed_reverse_end = None;
         self.actual_break_flag = true;
     }
 
@@ -553,6 +556,25 @@ impl EigenFractal {
             // endpoint is no longer allowed to move to that later extreme.
             if reverse.add(points, pen) {
                 loop {
+                    // M19：连续两次有缺口，第三段成段就同时确认前两段，无须等第三段结束。
+                    // 单笔越过原极值、反向段无重叠或起点被破坏时，仍走原来的延伸判断。
+                    if self.actual_break_flag
+                        && reverse.has_gap()
+                        && reverse.actual_break_flag
+                        && best_extreme.is_none()
+                    {
+                        let reverse_end = reverse.peak_end_pen(points);
+                        let middle = &points[candidate_end_pen + 1..=reverse_end + 1];
+                        let evidence = reverse.last_evidence_pen.unwrap_or(pen);
+                        if valid_segment_seed(middle)
+                            && valid_segment_end(middle)
+                            && confirmed_extreme_evidence(points, reverse_end, evidence).is_some()
+                        {
+                            self.confirmed_reverse_end = Some(reverse_end);
+                            self.last_evidence_pen = Some(evidence);
+                            return EndState::Confirmed;
+                        }
+                    }
                     let mut state = reverse.can_be_end(points);
                     if !reverse.actual_break_flag {
                         state = EndState::Incomplete;
@@ -694,7 +716,11 @@ impl<'a> SegmentDeriver<'a> {
                 self.calculate_confirmed(end_pen + 1);
                 return;
             }
-            if completed {
+            if let Some(reverse_end) = feature.confirmed_reverse_end
+                && self.push_segment(reverse_end, true, kind, evidence_pen, true)
+            {
+                self.calculate_confirmed(reverse_end + 1);
+            } else if completed {
                 self.calculate_confirmed(end_pen + 1);
             }
         } else {

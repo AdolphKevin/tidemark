@@ -238,6 +238,54 @@ fn digitized_lesson_cases_match_every_published_answer() {
 }
 
 #[test]
+fn consecutive_gaps_confirm_both_turns_when_the_next_segment_forms() {
+    // 鼎捷数智 30 分 M19，从 B37 起。B45 过 B43 时 L5、L6 已完成，L7 仍可延伸。
+    let prices = [
+        28.27, 32.65, 29.27, 36.36, 34.31, 35.74, 31.04, 33.85, 32.49, 34.29, 32.17, 34.03, 32.58,
+        35.11, 32.84,
+    ];
+    for points in [
+        alternating(&prices, SegmentEndpointMark::Bottom),
+        alternating(&prices.map(|p| 100.0 - 2.0 * p), SegmentEndpointMark::Top),
+    ] {
+        for last in 6..=8 {
+            assert!(finished_endpoint_positions(&points[..=last]).is_empty());
+        }
+        for (last, running_end) in [(9, 9), (14, 13)] {
+            let result = derive_line_segments_from_endpoints(&points[..=last]).unwrap();
+            assert_eq!(result.finished.len(), 2);
+            for (segment, (start, end)) in result.finished.iter().zip([(0, 3), (3, 6)]) {
+                assert_eq!(segment.start, points[start]);
+                assert_eq!(segment.end, points[end]);
+                let evidence = segment.confirmation.as_ref().unwrap();
+                assert!(evidence.has_gap);
+                assert_eq!(evidence.confirmation_time, points[9].time);
+                assert_eq!(evidence.source_positions, (start..=9).collect::<Vec<_>>());
+            }
+            let running = result.running.unwrap();
+            assert_eq!(running.start, points[6]);
+            assert_eq!(running.end, points[running_end]);
+            assert!(!running.completed);
+        }
+        assert_completed_segment_prefix_stable(&points);
+    }
+}
+
+#[test]
+fn consecutive_gaps_still_require_a_valid_reverse_segment() {
+    // 第三笔未过第一笔、回调破起点，或者只有一笔创新高，都不能据此固定前两个转折。
+    for suffix in [&[33.85, 32.49, 33.83][..], &[33.85, 30.80, 34.29], &[36.70]] {
+        let mut prices = vec![28.27, 32.65, 29.27, 36.36, 34.31, 35.74, 31.04];
+        prices.extend_from_slice(suffix);
+        let points = alternating(&prices, SegmentEndpointMark::Bottom);
+        assert!(
+            finished_endpoint_positions(&points).is_empty(),
+            "{suffix:?}"
+        );
+    }
+}
+
+#[test]
 fn reverse_segment_wins_when_the_same_pen_also_makes_a_new_extreme() {
     let fixture = lesson_fixture();
     let case = fixture
